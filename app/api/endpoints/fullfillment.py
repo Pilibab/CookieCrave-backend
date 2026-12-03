@@ -4,7 +4,7 @@ from typing import List
 from supabase import Client
 
 
-from app.model.fullfillement import (
+from app.dto.fullfillement import (
     Fulfillment, FulfillmentCreate, FulfillmentUpdate,
     Delivery, DeliveryCreate, DeliveryUpdate,
     PickUp, PickUpCreate, PickUpUpdate

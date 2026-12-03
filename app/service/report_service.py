@@ -1,5 +1,5 @@
 from datetime import date, timedelta
-from app.model.report import WeeklySummary, OrderStatus
+from app.dto.report import WeeklySummary, OrderStatus
 from app.repository.orders_repo import OrderRepository
 from decimal import Decimal
 

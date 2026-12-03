@@ -4,7 +4,7 @@ from typing import List
 from supabase import Client
 from decimal import Decimal
 
-from app.model.inventory import Inventory, InventoryCreate, InventoryUpdate
+from app.dto.inventory import Inventory, InventoryCreate, InventoryUpdate
 from app.repository.inventory_repo import InventoryRepository
 from app.repository.bom_repo import BOMRepository
 from app.repository.cart_repo import CartRepository

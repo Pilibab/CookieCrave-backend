@@ -3,7 +3,7 @@ from typing import Any
 from nameparser import HumanName
 
 from app.repository.customer_repo import CustomerRepository
-from app.model.customer import CustomerCreate
+from app.dto.customer import CustomerCreate
 from app.api.deps import get_current_user
 from app.db.supabase_client import supabase_admin 
 # Define the router instead of importing app

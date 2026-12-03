@@ -5,9 +5,9 @@ from app.repository.orders_repo import OrderRepository
 from app.repository.product_repo import ProductRepository
 from app.repository.cart_repo import CartRepository # Don't forget to import this!
 from app.repository.fullfillment_repo import FulfillmentRepository
-from app.model.fullfillement import FulfillmentCreate
-from app.model.order import OrderCreate
-from app.model.gcash import GCashPaymentCreate
+from app.dto.fullfillement import FulfillmentCreate
+from app.dto.order import OrderCreate
+from app.dto.gcash import GCashPaymentCreate
 from app.repository.gcash_repo import GCashRepository
 from app.schema.orders import RawOrder, OrderResponse, CartItemTarget
 

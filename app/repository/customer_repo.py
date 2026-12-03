@@ -1,6 +1,6 @@
 from app.repository.base_repo import BaseRepository
 from supabase.client import Client
-from app.model.customer import Customer, CustomerCreate, CustomerUpdate
+from app.dto.customer import Customer, CustomerCreate, CustomerUpdate
 from postgrest.types import CountMethod
 from uuid import UUID
 class CustomerRepository(BaseRepository[Customer, CustomerCreate, CustomerUpdate]):

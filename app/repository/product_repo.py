@@ -1,6 +1,6 @@
 from app.repository.base_repo import BaseRepository
 from supabase.client import Client
-from app.model.products import Product, ProductCreate, ProductUpdate
+from app.dto.products import Product, ProductCreate, ProductUpdate
 # from postgrest.types import CountMethod
 
 class ProductRepository(BaseRepository[Product, ProductCreate, ProductUpdate]):

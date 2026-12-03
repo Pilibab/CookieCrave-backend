@@ -1,6 +1,6 @@
 from app.repository.base_repo import BaseRepository
 from supabase.client import Client
-from app.model.inventory import Inventory, InventoryCreate, InventoryUpdate
+from app.dto.inventory import Inventory, InventoryCreate, InventoryUpdate
 # from postgrest.types import CountMethod
 
 from decimal import Decimal

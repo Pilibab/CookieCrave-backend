@@ -4,7 +4,7 @@ from typing import List
 from supabase import Client
 
 
-from app.model.cart import Cart, CartCreate
+from app.dto.cart import Cart, CartCreate
 from app.repository.cart_repo import CartRepository
 from app.db.supabase_client import supabase
 

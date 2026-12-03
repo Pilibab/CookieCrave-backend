@@ -1,6 +1,6 @@
 from app.repository.base_repo import BaseRepository
 from supabase.client import Client
-from app.model.rider import Rider, RiderCreate, RiderUpdate
+from app.dto.rider import Rider, RiderCreate, RiderUpdate
 
 class RiderRepository(BaseRepository[Rider, RiderCreate, RiderUpdate]):
     def __init__(self, supabase: Client):

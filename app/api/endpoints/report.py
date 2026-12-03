@@ -1,7 +1,7 @@
 from datetime import date
 from fastapi import APIRouter, HTTPException, Depends # 👈 1. Import Depends
 from typing import Optional
-from app.model.report import WeeklySummary 
+from app.dto.report import WeeklySummary 
 from app.service.report_service import ReportService
 from app.repository.orders_repo import OrderRepository
 from app.db.supabase_client import supabase

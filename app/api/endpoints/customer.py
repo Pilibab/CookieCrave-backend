@@ -4,7 +4,7 @@ from supabase import  Client
 from typing import List
 from uuid import UUID
 
-from app.model.customer import Customer, CustomerCreate, CustomerUpdate
+from app.dto.customer import Customer, CustomerCreate, CustomerUpdate
 from app.repository.customer_repo import CustomerRepository
 from app.db.supabase_client import supabase
 from app.api.deps import require_admin, get_current_user

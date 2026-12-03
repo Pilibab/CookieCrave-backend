@@ -1,7 +1,7 @@
 from typing import Any
 from uuid import UUID
 from app.repository.customer_repo import CustomerRepository
-from app.model.customer import CustomerCreate
+from app.dto.customer import CustomerCreate
 
 class SupplyChainService:
     def __init__(

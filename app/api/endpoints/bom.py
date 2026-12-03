@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List
 from supabase import Client
 
-from app.model.bom import Bom, BomBulkCreate, BomUpdate
+from app.dto.bom import Bom, BomBulkCreate, BomUpdate
 from app.repository.bom_repo import BOMRepository
 from app.db.supabase_client import supabase
 

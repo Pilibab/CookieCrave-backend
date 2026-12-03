@@ -1,5 +1,5 @@
 from supabase.client import Client
-from app.model.staff import Staff, StaffCreate, StaffUpdate
+from app.dto.staff import Staff, StaffCreate, StaffUpdate
 from app.repository.base_repo import BaseRepository
 
 

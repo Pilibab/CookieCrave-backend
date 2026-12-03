@@ -4,7 +4,7 @@ from typing import List, Optional
 from supabase import Client
 
 
-from app.model.products import Product, ProductCreate, ProductUpdate
+from app.dto.products import Product, ProductCreate, ProductUpdate
 from app.repository.product_repo import ProductRepository
 from app.db.supabase_client import supabase
 from app.repository.bom_repo import BOMRepository

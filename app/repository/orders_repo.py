@@ -1,6 +1,6 @@
 from app.repository.base_repo import BaseRepository
 from supabase.client import Client
-from app.model.order import Order, OrderCreate, OrderUpdate
+from app.dto.order import Order, OrderCreate, OrderUpdate
 
 from typing import List, cast, Any, Dict
 from uuid import UUID

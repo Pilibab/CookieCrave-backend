@@ -1,7 +1,7 @@
 # app/repository/gcash_repo.py
 from supabase import Client
 from app.repository.base_repo import BaseRepository
-from app.model.gcash import GCashPayment, GCashPaymentCreate, GCashPaymentUpdate
+from app.dto.gcash import GCashPayment, GCashPaymentCreate, GCashPaymentUpdate
 
 class GCashRepository(BaseRepository[GCashPayment, GCashPaymentCreate, GCashPaymentUpdate]):
     def __init__(self, supabase: Client):

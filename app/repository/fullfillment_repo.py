@@ -2,9 +2,9 @@ from typing import List, cast, Any, Dict
 
 from app.repository.base_repo import BaseRepository
 from supabase.client import Client
-from app.model.fullfillement import Fulfillment, FulfillmentCreate, FulfillmentUpdate
-from app.model.fullfillement import Delivery, DeliveryCreate, DeliveryUpdate
-from app.model.fullfillement import PickUp, PickUpCreate, PickUpUpdate
+from app.dto.fullfillement import Fulfillment, FulfillmentCreate, FulfillmentUpdate
+from app.dto.fullfillement import Delivery, DeliveryCreate, DeliveryUpdate
+from app.dto.fullfillement import PickUp, PickUpCreate, PickUpUpdate
 
 class FulfillmentRepository(BaseRepository[Fulfillment, FulfillmentCreate, FulfillmentUpdate]):
     def __init__(self, supabase: Client):

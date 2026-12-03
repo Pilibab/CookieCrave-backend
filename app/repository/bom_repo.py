@@ -1,7 +1,7 @@
 from typing import List, cast, Any, Dict
 from supabase.client import Client
 from app.repository.base_repo import BaseRepository
-from app.model.bom import Bom, BomCreate, BomUpdate, BomBulkCreate
+from app.dto.bom import Bom, BomCreate, BomUpdate, BomBulkCreate
 
 class BOMRepository(BaseRepository[Bom, BomCreate, BomUpdate]):
     def __init__(self, supabase: Client):

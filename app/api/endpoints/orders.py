@@ -4,7 +4,7 @@ from typing import List, Dict, Any
 from uuid import UUID
 
 
-from app.model.order import Order, OrderUpdate
+from app.dto.order import Order, OrderUpdate
 from app.repository.orders_repo import OrderRepository
 from app.api.deps import get_order_service, get_order_repository
 from app.service.order_service import OrderService, FinalBillResponse
