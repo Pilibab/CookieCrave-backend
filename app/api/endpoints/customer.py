@@ -1,21 +1,13 @@
 # backend/app/api/endpoints/customer.py
 from fastapi import APIRouter, Depends, HTTPException, status
-from supabase import  Client
 from typing import List
 from uuid import UUID
 
 from app.dto.customer import Customer, CustomerCreate, CustomerUpdate
 from app.repository.customer_repo import CustomerRepository
-from app.db.supabase_client import supabase
-from app.api.deps import require_admin, get_current_user
+from app.api.auth import require_admin, get_current_user
+from app.api.deps import get_customer_repository
 
-def get_supabase():
-    """Returns the globally initialized supabase client."""
-    return supabase
-
-def get_customer_repository(supabase: Client = Depends(get_supabase)) -> CustomerRepository:
-    """Provides an instance of the CustomerRepository with the database connection injected."""
-    return CustomerRepository(supabase)
 
 # Define the router instead of importing app
 router = APIRouter(

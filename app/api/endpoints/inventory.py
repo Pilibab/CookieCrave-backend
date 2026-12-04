@@ -1,36 +1,16 @@
 # backend/app/api/endpoints/inventory.py
 from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List
-from supabase import Client
 from decimal import Decimal
 
 from app.dto.inventory import Inventory, InventoryCreate, InventoryUpdate
-from app.repository.inventory_repo import InventoryRepository
-from app.repository.bom_repo import BOMRepository
-from app.repository.cart_repo import CartRepository
+from app.repository import InventoryRepository 
+
 from app.service.supply_chain_service import SupplyChainService
-from app.db.supabase_client import supabase
 
-def get_bom_repository(): 
-    return BOMRepository(supabase)
+from app.api.deps import (get_inventory_repository, get_supply_chain_service)
 
-def get_cart_repository(): 
-    return CartRepository(supabase)
 
-def get_supabase():
-    """Returns the globally initialized supabase client."""
-    return supabase
-
-def get_inventory_repository(supabase: Client = Depends(get_supabase)) -> InventoryRepository:
-    """Provides an instance of the InventoryRepository with the database connection injected."""
-    return InventoryRepository(supabase)
-
-def get_supply_chain_service(
-    bom_repo: BOMRepository = Depends(get_bom_repository),
-    inventory_repo: InventoryRepository = Depends(get_inventory_repository),
-    cart_repo: CartRepository = Depends(get_cart_repository)
-) -> SupplyChainService:
-    return SupplyChainService(bom_repo, inventory_repo, cart_repo)
 # Define the router instead of importing app
 router = APIRouter(
     prefix="/inventory",

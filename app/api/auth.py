@@ -5,11 +5,12 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from typing import Optional, Any
 
 from app.config import configs
-from app.api.deps import get_staff_repository
-from app.repository.staff_repo import StaffRepository
-from app.repository.orders_repo import OrderRepository
-from app.api.deps import get_order_repository
+
+from app.repository import StaffRepository, OrderRepository
+
+from app.api.deps import get_order_repository, get_staff_repository
 from app.dto.order import Order
+
 security = HTTPBearer(auto_error=False) # 🚨 Setting auto_error=False prevents hard crashes when header is missing
 
 jwks_client = PyJWKClient(

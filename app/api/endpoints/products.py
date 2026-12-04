@@ -1,48 +1,23 @@
 # backend/app/api/endpoints/products.py
 from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List, Optional
-from supabase import Client
 
 
 from app.dto.products import Product, ProductCreate, ProductUpdate
 from app.repository.product_repo import ProductRepository
-from app.db.supabase_client import supabase
-from app.repository.bom_repo import BOMRepository
-from app.repository.inventory_repo import InventoryRepository
-from app.repository.cart_repo import CartRepository
+
 from app.service.supply_chain_service import SupplyChainService # Adjust import path if needed
 from app.api.auth import require_admin
-# extract stuffs 
-def get_supabase():
-    """Returns the globally initialized supabase client."""
-    return supabase
+from app.api.deps import (
 
-def get_bom_repository(supabase: Client = Depends(get_supabase)) -> BOMRepository:
-    return BOMRepository(supabase)
-
-def get_inventory_repository(supabase: Client = Depends(get_supabase)) -> InventoryRepository:
-    return InventoryRepository(supabase)
-
-def get_cart_repository(supabase: Client = Depends(get_supabase)) -> CartRepository:
-    return CartRepository(supabase)
+    get_product_repository, get_supply_chain_service)
 
 
-# ! ================================================================
+# ! ================================================================)
 # ! main thingy
 # ! ================================================================
 
-def get_supply_chain_service(
-    bom_repo: BOMRepository = Depends(get_bom_repository),
-    inventory_repo: InventoryRepository = Depends(get_inventory_repository),
-    cart_repo: CartRepository = Depends(get_cart_repository)
-) -> SupplyChainService:
-    """Provides an instance of SupplyChainService with all required repos injected."""
-    return SupplyChainService(bom_repo, inventory_repo, cart_repo)
 
-
-def get_product_repository(supabase: Client = Depends(get_supabase)) -> ProductRepository:
-    """Provides an instance of the CustomerRepository with the database connection injected."""
-    return ProductRepository(supabase)
 
 # Define the router instead of importing app
 router = APIRouter(

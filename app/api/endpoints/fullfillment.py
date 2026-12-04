@@ -1,36 +1,19 @@
 # backend/app/api/endpoints/fullfillment.py
 from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List
-from supabase import Client
-
+from app.api.deps import (
+    get_fulfillment_repository, get_delivery_repository, get_pickup_repository
+)
 
 from app.dto.fullfillement import (
     Fulfillment, FulfillmentCreate, FulfillmentUpdate,
     Delivery, DeliveryCreate, DeliveryUpdate,
     PickUp, PickUpCreate, PickUpUpdate
 )
-from app.repository.fullfillment_repo import (
-    FulfillmentRepository,
-    DeliveryRepository,
-    PickUpRepository
+
+from app.repository import (
+    FulfillmentRepository, DeliveryRepository, PickUpRepository
 )
-from app.db.supabase_client import supabase
-
-def get_supabase():
-    """Returns the globally initialized supabase client."""
-    return supabase
-
-def get_fulfillment_repository(supabase: Client = Depends(get_supabase)) -> FulfillmentRepository:
-    """Provides an instance of the FulfillmentRepository."""
-    return FulfillmentRepository(supabase)
-
-def get_delivery_repository(supabase: Client = Depends(get_supabase)) -> DeliveryRepository:
-    """Provides an instance of the DeliveryRepository."""
-    return DeliveryRepository(supabase)
-
-def get_pickup_repository(supabase: Client = Depends(get_supabase)) -> PickUpRepository:
-    """Provides an instance of the PickUpRepository."""
-    return PickUpRepository(supabase)
 
 # Define routers
 fulfillment_router = APIRouter(

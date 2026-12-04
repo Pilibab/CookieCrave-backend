@@ -1,7 +1,7 @@
 # backend/app/api/endpoints/admin.py
 from fastapi import APIRouter, Depends, HTTPException
 from typing import Any
-from app.api.deps import require_admin
+from app.api.auth import require_admin
 # An admin-specific supabase client initialized with your secret SERVICE_ROLE_KEY
 from app.db.supabase_client import supabase_admin 
 

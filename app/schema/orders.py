@@ -25,6 +25,7 @@ class RawCartItem(TypedDict):
     quantity: int
     products: RawProduct
 
+# ! highest
 class RawOrder(TypedDict):
     ord_id: int
     ord_time: str
@@ -50,6 +51,7 @@ class CartItemTarget(TypedDict):
     prod_price_per_item: float
     subtotal: float
 
+# ! highest
 class OrderResponse(TypedDict):
     ord_id: int
     ord_time: str

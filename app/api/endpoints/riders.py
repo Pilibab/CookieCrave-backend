@@ -1,20 +1,12 @@
 # backend/app/api/endpoints/riders.py
 from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List
-from supabase import Client
 
 
 from app.dto.rider import Rider, RiderCreate
 from app.repository.rider_repo import RiderRepository
-from app.db.supabase_client import supabase
 
-def get_supabase():
-    """Returns the globally initialized supabase client."""
-    return supabase
-
-def get_rider_repository(supabase: Client = Depends(get_supabase)) -> RiderRepository:
-    """Provides an instance of the RiderRepository with the database connection injected."""
-    return RiderRepository(supabase)
+from app.api.deps import get_rider_repository
 
 # Define the router
 router = APIRouter(

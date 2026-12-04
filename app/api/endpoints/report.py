@@ -3,21 +3,13 @@ from fastapi import APIRouter, HTTPException, Depends # 👈 1. Import Depends
 from typing import Optional
 from app.dto.report import WeeklySummary 
 from app.service.report_service import ReportService
-from app.repository.orders_repo import OrderRepository
-from app.db.supabase_client import supabase
+from app.api.deps import get_report_service
 
 router = APIRouter(
     prefix="/reports",
     tags=["reports"]
 )
 
-def get_order_repository() -> OrderRepository:
-    return OrderRepository(supabase) # Pass database session here if needed
-
-def get_report_service(
-    repo: OrderRepository = Depends(get_order_repository)
-) -> ReportService:
-    return ReportService(repo=repo)
 
 @router.get(
     "/weekly",

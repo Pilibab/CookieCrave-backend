@@ -4,7 +4,7 @@ from nameparser import HumanName
 
 from app.repository.customer_repo import CustomerRepository
 from app.dto.customer import CustomerCreate
-from app.api.deps import get_current_user
+from app.api.auth import get_current_user
 from app.db.supabase_client import supabase_admin 
 # Define the router instead of importing app
 router = APIRouter(
@@ -15,7 +15,9 @@ router = APIRouter(
 
 # ! pray that this work
 @router.get("/me", summary="Validate token and return current user profile")
-def sync_user_profile(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def sync_user_profile(
+        current_user: dict[str, Any] = Depends(get_current_user)
+    ) -> dict[str, Any]:
     """
     Validates token claims, synchronizes customer information if unregistered,
     and returns a standardized profile matching frontend interface contract expectations.

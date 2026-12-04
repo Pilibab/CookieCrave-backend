@@ -1,20 +1,12 @@
 # backend/app/api/endpoints/cart.py
 from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List
-from supabase import Client
 
 
 from app.dto.cart import Cart, CartCreate
 from app.repository.cart_repo import CartRepository
-from app.db.supabase_client import supabase
+from app.api.deps import get_cart_repository
 
-def get_supabase():
-    """Returns the globally initialized supabase client."""
-    return supabase
-
-def get_cart_repository(supabase: Client = Depends(get_supabase)) -> CartRepository:
-    """Provides an instance of the CartRepository with the database connection injected."""
-    return CartRepository(supabase)
 
 # Define the router
 router = APIRouter(

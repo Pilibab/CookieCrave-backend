@@ -1,19 +1,11 @@
 # backend/app/api/endpoints/bom.py
 from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List
-from supabase import Client
 
 from app.dto.bom import Bom, BomBulkCreate, BomUpdate
 from app.repository.bom_repo import BOMRepository
-from app.db.supabase_client import supabase
+from app.api.deps import get_bom_repository
 
-def get_supabase():
-    """Returns the globally initialized supabase client."""
-    return supabase
-
-def get_bom_repository(supabase: Client = Depends(get_supabase)) -> BOMRepository:
-    """Provides an instance of the BOMRepository with the database connection injected."""
-    return BOMRepository(supabase)
 
 # Define the router
 router = APIRouter(
