@@ -8,7 +8,7 @@ from app.db.supabase_client import supabase_admin
 router = APIRouter()
 
 @router.post("/admin/invite-staff")
-async def invite_staff_member(
+def invite_staff_member(
     email: str, name: str
     , current_admin: dict[str, Any] = Depends(require_admin)
     ):

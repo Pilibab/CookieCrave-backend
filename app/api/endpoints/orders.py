@@ -21,6 +21,7 @@ router = APIRouter(
     "", 
     status_code=status.HTTP_201_CREATED,
     summary="Create a new order"
+    # ? does adding customer deps here makes it so that customer data matches shit
 )
 def create_order(
     payload: CreateOrderRequest,
@@ -37,7 +38,12 @@ def create_order(
     return result
 
 
-@router.get("", response_model=List[Order], summary="Retrieve all orders")
+@router.get(
+        "", 
+        response_model=List[Order], 
+        summary="Retrieve all orders",
+        dependencies=[Depends(require_admin)]
+        )
 def get_all_orders(service: OrderService = Depends(get_order_service)):
     return service.order_repo.get_all()
 
@@ -66,7 +72,7 @@ def get_order_by_id(
     "/customer/{customer_id}", 
     response_model=List[Order], 
     summary="Get orders by customer",
-    dependencies=Depends(verify_ownership)
+    dependencies=[Depends(verify_ownership)]
 )
 def get_orders_by_customer(
     customer_id: UUID, 
@@ -91,7 +97,7 @@ def get_orders_by_customer(
     "/{order_id}", 
     response_model=Order, 
     summary="Update an existing order",
-    dependencies=Depends(verify_ownership)
+    dependencies=[Depends(verify_ownership)]
 )
 def update_order(
     order_id: int, 
@@ -121,7 +127,7 @@ def update_order(
     "/{order_id}/bill", 
     summary="Get final bill for an order", 
     response_model=FinalBillResponse,
-    dependencies=Depends(verify_ownership)
+    dependencies=[Depends(verify_ownership)]
 )
 def get_final_bill(order_id: int, service: OrderService = Depends(get_order_service)) -> FinalBillResponse:
     try:
@@ -132,7 +138,7 @@ def get_final_bill(order_id: int, service: OrderService = Depends(get_order_serv
 @router.delete(
         "/{order_id}", 
         summary="Delete an order",
-        dependencies=Depends(verify_ownership)
+        dependencies=[Depends(verify_ownership)]
         )
 def delete_order(order_id: int, service: OrderService = Depends(get_order_service)):
     if not service.order_repo.get_by_id(order_id):

@@ -15,6 +15,7 @@ CREATE TABLE orders (
     ord_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     ord_fulfillment_time TIMESTAMP,
     
+    total_amount DECIMAL(10,2) NOT NULL CHECK (total_amount >= 0),
     -- Using the unified ENUM columns cleanly with defaults
     payment_method payment_method_enum NOT NULL DEFAULT 'Cash',
     order_status order_status_enum NOT NULL DEFAULT 'Pending',
@@ -27,4 +28,4 @@ CREATE TABLE orders (
     CONSTRAINT fk_fulfillment_id
         FOREIGN KEY (fulfillment_id) 
         REFERENCES fulfillment(fulfillment_id)
-);
+); 
