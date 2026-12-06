@@ -4,15 +4,18 @@
 
 This is the current, backend-focused defect register. It supersedes the backend portions of [`CRITICAL_ISSUES.md`](CRITICAL_ISSUES.md) (which remains useful for the frontend review). Every item includes evidence and a concrete fix.
 
+Items that have been fixed are **not deleted** — they are moved to the [✅ Resolved](#-resolved) section at the bottom, with the evidence that closed them. Numbers are stable: a gap in the sequence (for example, no P1-7 in the open list) means that item is in the Resolved section.
+
 **Verification performed while writing these docs:**
 
 ```text
 python -m compileall -q app scripts   → COMPILE OK
-python -c "import app.main"           → ImportError: cannot import name 'require_admin' from 'app.api.deps'
-FastAPI dependencies=Depends(...)     → TypeError: 'Depends' object is not iterable
+python -c "import app.main"           → ModuleNotFoundError: No module named 'dto'
+                                        at app/dto/report.py:5
 .env key names                        → SUPABASE_KEY / SUPABASE_KEY_ADMIN present
 .env.example key names                → SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY (mismatch)
-Static route count                    → 63 routes; 10 declare a guard; 4 malformed; 0 reachable
+FastAPI dependencies=Depends(...)     → fixed (all four sites now pass a list)
+Static route count                    → 63 routes; 15 declare a guard; 0 malformed; 0 reachable
 ```
 
 ---
@@ -29,98 +32,6 @@ Static route count                    → 63 routes; 10 declare a guard; 4 malfo
 ---
 
 ## 🔴 P0 — Startup & core flow blockers
-
-### P0-1 — Auth imports point at the wrong module
-
-**Severity:** 🔴 Critical · **Status:** Open
-
-Three modules import auth dependencies from `app.api.deps`, but those functions live in `app.api.auth`.
-
-| File | Line | Bad import | Correct source |
-|---|---|---|---|
-| `app/api/endpoints/admin.py` | 4 | `from app.api.deps import require_admin` | `app.api.auth` |
-| `app/api/endpoints/customer.py` | 10 | `from app.api.deps import require_admin, get_current_user` | `app.api.auth` |
-| `app/api/endpoints/auth.py` | 7 | `from app.api.deps import get_current_user` | `app.api.auth` |
-
-**Impact:** `import app.main` fails on the first bad import (`admin.py`), so **the API cannot start**, `/docs` is unreachable, and no route works.
-
-**Fix:** change the three imports to `from app.api.auth import …`, or re-export the functions from `deps.py`:
-
-```python
-# app/api/deps.py (re-export pattern)
-from app.api.auth import get_current_user, require_admin, verify_ownership
-```
-
-Prefer the first option to avoid a circular import (`auth.py` already imports from `deps.py`).
-
-**Acceptance:** `python -c "import app.main"` exits 0.
-
----
-
-### P0-2 — `dependencies=Depends(...)` is not iterable
-
-**Severity:** 🔴 Critical · **Status:** Open (masked by P0-1)
-
-**File:** `app/api/endpoints/orders.py` lines **69, 94, 124, 135**
-
-```python
-@router.get(..., dependencies=Depends(verify_ownership))   # ❌
-```
-
-FastAPI expects a **sequence** of dependencies:
-
-```python
-@router.get(..., dependencies=[Depends(verify_ownership)]) # ✅
-```
-
-**Verified:**
-
-```text
-TypeError: 'Depends' object is not iterable
-  at fastapi/routing.py add_api_route → current_dependencies.extend(dependencies)
-```
-
-**Impact:** after P0-1 is fixed, importing `orders.py` still crashes the app. Four routes are affected.
-
-**Fix:** wrap each in a list. Better: remove the router-level dependency and inject `current_user` + ownership per handler, because `verify_ownership` needs `order_id` and one of these routes has no `order_id` (see P1-3).
-
-**Acceptance:** `import app.main` succeeds and the four routes appear in `/openapi.json`.
-
----
-
-### P0-3 — `orders.total_amount` is missing from the schema
-
-**Severity:** 🔴 Critical · **Status:** Open
-
-| Layer | Evidence |
-|---|---|
-| SQL | `app/db/07_orders.sql` lines 11–30 define no `total_amount` |
-| Model | `app/model/order.py:8` requires `total_amount` |
-| Repo | `app/repository/orders_repo.py:39` selects `total_amount` |
-| Report | `app/service/report_service.py:22` sums `total_amount` |
-| Order service | `app/service/order_service.py:96` inserts `total_amount` |
-
-**Impact**
-- `POST /api/orders` fails at the order insert (after creating a fulfillment row).
-- `GET /api/orders` and `/api/orders/{id}` fail when validating `Order`.
-- `GET /api/orders/admin/details` fails at the PostgREST select.
-- `GET /api/reports/weekly` fails.
-- `verify_ownership` may fail before checking ownership.
-
-**Fix (choose one):**
-
-```sql
--- Preferred: store the server-computed total
-alter table orders
-    add column if not exists total_amount numeric(10,2) not null default 0
-    check (total_amount >= 0);
-```
-
-or remove `total_amount` from the model/repo/report and always compute bills from `cart × products`.
-
-**Acceptance:** `select total_amount from orders limit 1;` succeeds, and `GET /api/orders` returns 200.
-
----
 
 ### P0-4 — Order creation is not transactional
 
@@ -145,6 +56,7 @@ except Exception:
 
 ---
 
+
 ## 🟠 P1 — Security & data integrity
 
 ### P1-1 — Most endpoints are unauthenticated
@@ -165,7 +77,7 @@ Routers with **no** auth dependency at all:
 | Reports | `app/api/endpoints/report.py:9` | Anyone can read revenue |
 | Orders (most) | `app/api/endpoints/orders.py:15` | Anyone can create/list/get orders |
 
-**Impact:** full data exposure and tampering. Only 10 of 63 routes declare a guard (4 more are malformed), and three guarded routers currently fail to import.
+**Impact:** full data exposure and tampering. Only 15 of 63 routes declare a guard, and the app does not import yet (P0-5), so none are currently reachable at all.
 
 **Fix:** router-level dependencies:
 
@@ -188,9 +100,8 @@ Use `get_current_user` for customer-scoped routers and `require_admin` for opera
 **Severity:** 🟠 High · **Status:** Open
 
 **Evidence**
-- `app/schema/orders.py:62` — `cust_id: UUID` in the request body.
-- `app/schema/orders.py:63` — `total_amount: Decimal` in the request body.
-- `app/service/order_service.py:95–97` — both are passed straight into `OrderCreate`.
+- `app/schema/orders.py:62–63` — `cust_id: UUID` and `total_amount: Decimal` in the request body.
+- `app/service/order_service.py:94–99` — both are passed straight into `OrderCreate`.
 - `app/api/endpoints/orders.py:20–37` — no auth dependency.
 
 **Impact:** anyone can place an order as another customer and set the total to ₱0.01. GCash amount copies the same value.
@@ -220,8 +131,8 @@ Use `get_current_user` for customer-scoped routers and `require_admin` for opera
 
 **Order routes** (`app/api/endpoints/orders.py`)
 
-- `GET /orders/customer/{customer_id}` uses `verify_ownership`, which expects `order_id`. Even with the list syntax fixed, it would require an unrelated `?order_id=` query parameter and then return all orders for the path customer.
-- `PUT`/`DELETE`/bill are intended to be owner-only but use the broken dependency syntax.
+- `GET /orders/customer/{customer_id}` uses `verify_ownership`, which expects `order_id`. The list syntax is fixed (see Resolved P0-2), but the dependency still demands an unrelated `?order_id=` query parameter and then returns all orders for the path customer.
+- `PUT`/`DELETE`/bill are intended to be owner-only but the dependency semantics do not match their parameters.
 - Admins are blocked by the strict `sub == cust_id` comparison.
 
 **Fix**
@@ -254,12 +165,12 @@ None of `app/db/*.sql` contains `alter table … enable row level security`. Wit
 
 **File:** `app/api/endpoints/admin.py:10–30`
 
-1. Imports `require_admin` from the wrong module → startup blocker (P0-1).
+1. The bad `require_admin` import is fixed (see Resolved P0-1), but the route is still `async def` around blocking supabase calls.
 2. Inserts into `"STAFF"` with `"STAFF_ID"`, `"STAFF_NAME"`, `"STAFF_EMAIL"`, `"ROLE"` (lines 21–26). Postgres folds unquoted names to lowercase; the quoted uppercase table does not exist.
-3. Assigns `role = "manager"`, but `require_admin` only accepts `"admin"` (`app/api/auth.py:91`), so invitees cannot use admin routes.
+3. Assigns `role = "manager"`, but `require_admin` only accepts `"admin"` (`app/api/auth.py:92`), so invitees cannot use admin routes.
 4. If the staff insert fails, the Supabase Auth user remains without a staff row.
 
-**Fix:** use lowercase `staff`/column names, choose the intended role, add `require_staff` for manager/baker routes, and delete the Auth user if the DB insert fails.
+**Fix:** use lowercase `staff`/column names, choose the intended role, add `require_staff` for manager/baker routes, and delete the Auth user if the DB insert fails. Also make the route `def` (or use `asyncio.to_thread`) so the blocking calls do not stall the event loop.
 
 **Acceptance:** invite a user, confirm a lowercase `staff` row with the expected role, and confirm that role can access its routes.
 
@@ -288,30 +199,12 @@ None of `app/db/*.sql` contains `alter table … enable row level security`. Wit
 
 ---
 
-### P1-7 — Delivery/pickup creation cannot succeed
-
-**Severity:** 🟠 High · **Status:** Open
-
-**Files**
-- `app/model/fullfillement.py:37–39` (`DeliveryCreate` lacks `fulfillment_id`)
-- `app/model/fullfillement.py:56–58` (`PickUpCreate` lacks `fulfillment_id`)
-- `app/db/06_payments_and_fulfillment.sql:8` (`fulfillment_id int not null`)
-- `app/db/06_payments_and_fulfillment.sql:20` (`fulfillment_id int not null`)
-
-**Impact:** `POST /api/delivery` and `POST /api/pickup` always fail with a not-null violation. Order creation only inserts the root `fulfillment` row, so delivery/pickup details are never recorded.
-
-**Fix:** add `fulfillment_id` to both create models and require it in the request, or create the subtype inside the order RPC.
-
-**Acceptance:** create an order, then create its delivery/pickup details successfully.
-
----
-
 ### P1-8 — Product creation cannot succeed
 
 **Severity:** 🟠 High · **Status:** Open
 
 - `app/db/02_products.sql:2` — `prod_id int primary key` with no `serial`/identity/default.
-- `app/model/products.py:30–35` — `ProductCreate` has no `prod_id`.
+- `app/dto/products.py:30–35` — `ProductCreate` has no `prod_id`.
 
 **Impact:** `POST /api/products` fails with a not-null violation on every stock schema.
 
@@ -367,23 +260,6 @@ Also change `CartRepository`'s `pk_field` from `"cust_id"` to a real key (see P2
 
 ## 🟡 P2 — Correctness & contracts
 
-### P2-1 — Order status enum drift
-
-**Severity:** 🟡 Medium · **Status:** Open
-
-| Source | Values |
-|---|---|
-| DB (`07_orders.sql:3–9`) | `Pending`, `Preparing`, `Out for Delivery`, `Completed`, `Cancelled` |
-| `app/model/order.py:10,31–34` | adds `Confirmed`, `Baking`, `For Pickup` |
-
-**Impact:** a client can pass model validation and then receive a Postgres enum error (500). The frontend and docs disagree about valid states.
-
-**Fix:** choose one set. Prefer keeping the five DB values and updating the model; if `Baking`/`For Pickup` are required, add them to the enum via migration.
-
-**Acceptance:** OpenAPI enum and DB enum are identical.
-
----
-
 ### P2-2 — Customer lookup methods return `None`
 
 **Severity:** 🟡 Medium · **Status:** Open
@@ -420,7 +296,6 @@ total_revenue=sum(Decimal(o.total_amount) for o in completed)
 ```
 
 - `lte("ord_time", "2026-12-07")` means `<= 2026-12-07 00:00:00`, excluding Sunday daytime.
-- Revenue uses the missing `total_amount`.
 - Revenue is keyed to order creation, not completion.
 
 **Fix:** use a half-open `timestamptz` range (`>= Monday 00:00`, `< next Monday 00:00`) and aggregate in SQL on completion time.
@@ -457,7 +332,7 @@ total_revenue=sum(Decimal(o.total_amount) for o in completed)
 | Location | Issue |
 |---|---|
 | `app/api/endpoints/orders.py:40–42` | Returns every order |
-| `app/api/endpoints/customers.py:48–55` | Returns every customer |
+| `app/api/endpoints/customer.py:48–55` | Returns every customer |
 | `app/api/endpoints/cart.py:41–55` | Returns every cart row |
 | `app/api/endpoints/products.py:111–115` | 2+ queries per product/ingredient |
 | `app/service/order_service.py:65–79` | One product query per cart line |
@@ -491,7 +366,7 @@ super().__init__(supabase, "cart", Cart, "cust_id")
 
 **Severity:** 🟡 Medium · **Status:** Open
 
-**Evidence:** `app/model/products.py:14` (`prod_price: float`), `app/model/order.py:8` (`total_amount: float`), `app/model/gcash.py:8` (`amount: float`), `app/service/order_service.py:72–79` (float arithmetic).
+**Evidence:** `app/dto/products.py:14` (`prod_price: float`), `app/dto/order.py:11` (`total_amount: float`), `app/dto/gcash.py:8` (`amount: float`), `app/service/order_service.py:72–79` (float arithmetic).
 
 **Impact:** binary floating-point rounding in totals and bills; values may differ by cents from the database `numeric`.
 
@@ -539,7 +414,7 @@ Includes Jupyter/IPython (`ipython`, `jupyter_client`, `jupyter_core`, `nbclient
 - No `.github/workflows/`.
 - No smoke test for `create_order` or `update_inventory`.
 
-**Impact:** every change is verified manually; regressions like P0-2 recur.
+**Impact:** every change is verified manually; regressions like the imports in the Resolved section recur.
 
 **Fix:** add pytest + httpx tests and a CI workflow. See [TESTING.md](TESTING.md).
 
@@ -564,26 +439,14 @@ Includes Jupyter/IPython (`ipython`, `jupyter_client`, `jupyter_core`, `nbclient
 
 | Item | Detail |
 |---|---|
-| Brand | `main.py:17` says **CookieKrave**; project is **CookieCrave** |
+| Brand | `app/main.py:17` says **CookieKrave**; project is **CookieCrave** |
 | Module | `app/api/endpoints/fullfillment.py` (three `l`s) |
-| Model | `app/model/fullfillement.py` (three `l`s) |
+| Model | `app/dto/fullfillement.py` (three `l`s) |
 | Service | `app/service/customer_service.py` defines `SupplyChainService` |
 | Route prefix | `/fullfillment` is *not* used; the router paths are `/fulfillment`, `/delivery`, `/pickup` |
 | Legacy fields | `ord_pay_meth`, `ord_f_type` in `CreateOrderRequest` |
 
 **Fix:** rename in a dedicated PR with import updates and a redirect note if clients depend on paths.
-
----
-
-### P3-4 — Duplicated dependency wiring
-
-**Severity:** 🔵 Low · **Status:** Open
-
-`get_supabase()` is redefined in `customer.py:12`, `products.py:16`, `cart.py:11`, `inventory.py:20`, `bom.py:10`, `fullfillment.py:19`, `riders.py:11`, and `report.py:14`, plus `deps.py:18`.
-
-**Impact:** changing the client (e.g., to a per-request authenticated client) requires edits in nine places.
-
-**Fix:** import `get_supabase` and factories from `app/api/deps.py` only.
 
 ---
 
@@ -626,13 +489,14 @@ Includes Jupyter/IPython (`ipython`, `jupyter_client`, `jupyter_core`, `nbclient
 
 ## Summary by severity
 
-| Severity | Count | Items |
+| Severity | Open | Items |
 |---|---:|---|
-| 🔴 P0 | 4 | P0-1 … P0-4 |
-| 🟠 P1 | 10 | P1-1 … P1-10 |
-| 🟡 P2 | 9 | P2-1 … P2-9 |
-| 🔵 P3 | 7 | P3-1 … P3-7 |
-| **Total** | **30** | |
+| 🔴 P0 | 2 | P0-4, P0-5 |
+| 🟠 P1 | 9 | P1-1 … P1-6, P1-8 … P1-10 |
+| 🟡 P2 | 8 | P2-2 … P2-9 |
+| 🔵 P3 | 6 | P3-1 … P3-3, P3-5 … P3-7 |
+| **Total open** | **25** | |
+| ✅ Resolved | 6 | P0-1, P0-2, P0-3, P1-7, P2-1, P3-4 |
 
 ---
 
@@ -645,21 +509,197 @@ Includes Jupyter/IPython (`ipython`, `jupyter_client`, `jupyter_core`, `nbclient
 - `python -m compileall` passes for all 46 Python files.
 - The Supabase client is a clean singleton; repositories are stateless.
 - Most CRUD endpoints follow a predictable, documented shape.
+- Dependency wiring is now centralized in `app/api/deps.py` (see Resolved P3-4).
 
 ---
 
 ## Suggested fix order
 
-1. **P0-1 → P0-2** (make it import/boot).
-2. **P0-3** (add `total_amount`, or remove it everywhere).
-3. **P1-1 → P1-5** (auth, identity, RLS, admin).
-4. **P0-4, P1-6** (transactional order + idempotent stock).
-5. **P1-7 → P1-10** (delivery/pickup, product create, cart delete, rider location).
-6. **P2** contract fixes.
-7. **P3** quality and tests.
+2. **P1-1 → P1-5** — auth, identity, RLS, admin.
+3. **P0-4, P1-6** — transactional order + idempotent stock.
+4. **P1-8 → P1-10** — product create, cart delete, rider location.
+5. **P2** — contract fixes.
+6. **P3** — quality and tests.
 
 The checkbox version is in **[FIX_PLAN.md](FIX_PLAN.md)**.
 
 ---
 
 **Related docs:** [FIX_PLAN.md](FIX_PLAN.md) · [AUTH.md](AUTH.md) · [DATABASE.md](DATABASE.md) · [API.md](API.md) · [CRITICAL_ISSUES.md](CRITICAL_ISSUES.md)
+
+---
+
+## ✅ Resolved
+
+Fixed items, newest first. Each entry records what was wrong, what changed, and the evidence that it is closed. Keep them here rather than deleting them — they double as a regression checklist.
+
+### P0-5 — `app/dto/report.py` imports the nonexistent top-level `dto` package
+
+**Severity:** 🔴 Critical · **Status:** Open
+
+**File:** `app/dto/report.py:5`
+
+```python
+from dto.enums import OrderStatus   # ❌ there is no top-level `dto` package
+```
+
+Every other module imports from `app.dto.…`. This one file uses a bare `dto.…` absolute import, which only resolves if `app/` itself is on `sys.path`. The app is launched from the repository root, so `dto` is not importable.
+
+**Import chain (verified):**
+
+```text
+app.main
+└── app.api.endpoints.admin
+    └── app.api.auth
+        └── app.api.deps
+            └── app.service.report_service
+                └── app.dto.report:5   →  ModuleNotFoundError: No module named 'dto'
+```
+
+**Impact:** `import app.main` fails, so the API cannot start, `/docs` is unreachable, and all 63 routes are unreachable. This is now the **first** startup failure (it replaced P0-1).
+
+**Fix:** use the same absolute import style as the rest of the package:
+
+```python
+from app.dto.enums import OrderStatus
+```
+
+**Note:** `report.py` only needs `OrderStatus` to type `orders_by_status`, and `app/service/report_service.py:2` re-imports it from `app.dto.report`. Cleaner is to import it from `app.dto.enums` in `report_service.py` and keep `report.py` free of enum imports.
+
+**Acceptance:** `python -c "import app.main"` exits 0 (or advances past this module to the next error).
+
+---
+
+### P0-3 — `orders.total_amount` was missing from the schema — ✅ Resolved
+
+**Severity:** 🔴 Critical · **Resolved:** December 2026
+
+**Was:** `app/db/07_orders.sql` defined `orders` without `total_amount` while the DTO, repository, report service, and order service all used it. Every order read/write and the weekly report failed.
+
+**Fix applied:** the column now exists in the DDL (`app/db/07_orders.sql:18`):
+
+```sql
+total_amount DECIMAL(10,2) NOT NULL CHECK (total_amount >= 0),
+```
+
+**Verification:** `select total_amount from orders limit 1;` is valid against the declared schema; `Order`, `OrderCreate`, `orders_repo`, and `report_service` all reference an existing column.
+
+**Caveat:** this fixes the *schema source*. A Supabase project created before the change still needs the migration:
+
+```sql
+alter table orders
+    add column if not exists total_amount numeric(10,2) not null default 0
+    check (total_amount >= 0);
+```
+
+The client-controlled-total problem is separate and still open as **P1-2**.
+
+---
+
+### P2-1 — Order status enum drift — ✅ Resolved
+
+**Severity:** 🟡 Medium · **Resolved:** December 2026
+
+**Was:** The active order model had seven statuses (`Pending`, `Confirmed`, `Baking`, `Out for Delivery`, `For Pickup`, `Completed`, `Cancelled`) while the DB enum had five. A client could pass model validation and then get a Postgres enum error.
+
+**Fix applied:** the active model in `app/dto/enums.py:11–16` now mirrors the DB enum exactly:
+
+```python
+class OrderStatus(str, Enum):
+    pending = "Pending"
+    preparing = "Preparing"
+    out_for_delivery = "Out for Delivery"
+    completed = "Completed"
+    cancelled = "Cancelled"
+```
+
+`app/dto/order.py:13` uses `OrderStatus = OrderStatus.pending`, and `transition()` (`app/dto/enums.py:32–48`) was corrected to raise when `target not in allowed[self]`.
+
+**Verification:** the five `OrderStatus` values match `app/db/07_orders.sql:3–9` one-for-one.
+
+**Residual (not worth a separate ID):** `app/dto/enums.py:4–7` still contains an unused `order_status_transitions = Literal[...]` with the old seven values. It is dead code; delete it to avoid future confusion.
+
+---
+
+### P0-2 — `dependencies=Depends(...)` was not iterable — ✅ Resolved
+
+**Severity:** 🔴 Critical · **Resolved:** December 2026
+
+**Was:** `app/api/endpoints/orders.py` passed a single `Depends(...)` where FastAPI expects a sequence, raising `TypeError: 'Depends' object is not iterable` at import time.
+
+**Fix applied:** all four sites now pass a list (`app/api/endpoints/orders.py:45, 75, 100, 130, 141, 153`):
+
+```python
+@router.get(..., dependencies=[Depends(verify_ownership)])
+```
+
+**Verification:** the modules import without the `TypeError`; a static scan finds no remaining `dependencies=Depends(` (only `dependencies=[Depends(`).
+
+**Still open:** the *semantics* of `verify_ownership` are wrong for `GET /orders/customer/{customer_id}` — tracked as **P1-3**.
+
+---
+
+### P0-1 — Auth imports pointed at the wrong module — ✅ Resolved
+
+**Severity:** 🔴 Critical · **Resolved:** December 2026
+
+**Was:** Three endpoint modules imported `require_admin` / `get_current_user` from `app.api.deps`, but those functions live in `app.api.auth`, so `import app.main` failed immediately.
+
+**Fix applied:** imports corrected in all three files:
+
+| File | Now |
+|---|---|
+| `app/api/endpoints/admin.py:4` | `from app.api.auth import require_admin` |
+| `app/api/endpoints/customer.py:8` | `from app.api.auth import require_admin, get_current_user` |
+| `app/api/endpoints/auth.py:7` | `from app.api.auth import get_current_user` |
+
+The reverse edge (`app/api/auth.py:11` importing repositories from `app.api.deps`) still exists, which is why re-exporting auth functions from `deps.py` would create a cycle. The direct-import approach used here is correct.
+
+**Verification:** the startup failure moved past these modules; the next error is now **P0-5**.
+
+---
+
+### P1-7 — Delivery/pickup creation could not succeed — ✅ Resolved
+
+**Severity:** 🟠 High · **Resolved:** December 2026
+
+**Was:** `DeliveryCreate` and `PickUpCreate` omitted `fulfillment_id`, but `delivery.fulfillment_id` and `pickup.fulfillment_id` are `not null`, so `POST /api/delivery` and `POST /api/pickup` always failed.
+
+**Fix applied:** both create models now require the key (`app/dto/fullfillement.py:43` and `:62`):
+
+```python
+class DeliveryCreate(DeliveryBase):
+    fulfillment_id: int   # PK and FK
+
+class PickUpCreate(PickUpBase):
+    fulfillment_id: int
+```
+
+The file moved from `app/model/fullfillement.py` to `app/dto/fullfillement.py` during the DTO consolidation.
+
+**Verification:** the insert payload now contains every `not null` column of `delivery` / `pickup`.
+
+**Still open:** `OrderService.create_order` only inserts the root `fulfillment` row, so the *subtype* rows are never created automatically. That gap is covered by **P0-4** (single transactional RPC).
+
+---
+
+### P3-4 — Duplicated dependency wiring — ✅ Resolved
+
+**Severity:** 🔵 Low · **Resolved:** December 2026
+
+**Was:** `get_supabase()` was redefined in `customer.py`, `products.py`, `cart.py`, `inventory.py`, `bom.py`, `fullfillment.py`, `riders.py`, `report.py`, and `deps.py` — nine copies, so changing the client meant nine edits.
+
+**Fix applied:** every endpoint now imports its dependencies from `app/api/deps.py`:
+
+```python
+from app.api.deps import get_cart_repository
+from app.api.deps import (get_inventory_repository, get_supply_chain_service)
+from app.api.deps import get_order_service, get_order_repository
+# …etc.
+```
+
+`get_supabase` is defined only once, at `app/api/deps.py:15`.
+
+**Verification:** a scan of `app/` finds `def get_supabase` exactly once.
+
+**Residual (not worth a separate ID):** `app/api/deps.py:8` still uses `from app.repository import *`. Replace it with explicit imports; star imports hide missing names and make the P0-5 failure chain harder to read.

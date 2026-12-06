@@ -2,9 +2,9 @@ from typing import List, Optional
 from typing_extensions import TypedDict
 from pydantic import EmailStr
 from pydantic import BaseModel
-from decimal import Decimal
 from uuid import UUID
 
+from app.dto.enums import PaymentMethod
 
 # ==========================================
 # RAW DB SHAPES (TypedDict for dict access .get() or [])
@@ -62,8 +62,8 @@ class OrderResponse(TypedDict):
 
 class CreateOrderRequest(BaseModel):
     cust_id: UUID
-    total_amount: Decimal
-    ord_pay_meth: str           # "GCash" | "Cash"
+    total_amount: float
+    ord_pay_meth: PaymentMethod           # "GCash" | "Cash"
     ord_f_type: str             # "Delivery" | "Pick_Up"
     prod_ids: List[int]
     reference_no: Optional[str] = None   # required only if GCash

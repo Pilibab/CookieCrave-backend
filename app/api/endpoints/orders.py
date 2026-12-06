@@ -30,7 +30,7 @@ def create_order(
     """
     Creates a new order record.
     """
-    result = service.create_order(payload.model_dump())
+    result = service.create_order(payload)
 
     if result["status"] == "Failed":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result["error"])

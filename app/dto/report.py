@@ -2,7 +2,7 @@ from pydantic import BaseModel
 from datetime import date
 from typing import Dict
 
-from dto.enums import OrderStatus
+from app.dto.enums import OrderStatus
 
 from decimal import Decimal
 
