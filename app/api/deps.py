@@ -25,11 +25,6 @@ def get_cart_repository(supabase: Client = Depends(get_supabase)) -> CartReposit
     """Provides an instance of the CartRepository with the database connection injected."""
     return CartRepository(supabase)
 
-def get_customer_repository(supabase: Client = Depends(get_supabase)) -> CustomerRepository:
-    """Provides an instance of the CustomerRepository with the database connection injected."""
-    return CustomerRepository(supabase)
-
-
 # Helper to provide the repository instance
 def get_staff_repository(supabase_client: Client = Depends(get_supabase)) -> StaffRepository:
     return StaffRepository(supabase_client)
