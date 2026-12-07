@@ -4,6 +4,8 @@
 
 There is no ORM, no session, and no unit-of-work. Each method executes one PostgREST request.
 
+> **Current blocker:** `app/repository/__init__.py:4` still imports `CustomerRepository` from the **deleted** `customer_repo.py`. Because every module imports repositories through the package `__init__`, this single line prevents the entire app from importing. See [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
+
 ---
 
 ## 1. `BaseRepository`
@@ -50,7 +52,7 @@ class BaseRepository(Generic[T, C, U]):
 
 | Repository | Table | `pk_field` | Models |
 |---|---|---|---|
-| `CustomerRepository` | `customers` | `cust_id` | `Customer`, `CustomerCreate`, `CustomerUpdate` |
+| ~~`CustomerRepository`~~ | ~~`customers`~~ | ~~`cust_id`~~ | **Deleted**; stale import in `repository/__init__.py` |
 | `ProductRepository` | `products` | `prod_id` | `Product`, `ProductCreate`, `ProductUpdate` |
 | `InventoryRepository` | `inventory` | `inv_id` | `Inventory`, `InventoryCreate`, `InventoryUpdate` |
 | `BOMRepository` | `bom` | `bom_id` | `Bom`, `BomCreate`, `BomUpdate` |
@@ -65,30 +67,22 @@ class BaseRepository(Generic[T, C, U]):
 
 ---
 
-## 3. `CustomerRepository`
+## 3. `CustomerRepository` — removed
 
-**File:** `app/repository/customer_repo.py`
+**File:** `app/repository/customer_repo.py` — ❌ **deleted** with the kiosk pivot.
 
-```python
-class CustomerRepository(BaseRepository[Customer, CustomerCreate, CustomerUpdate]):
-    def __init__(self, supabase):
-        super().__init__(supabase, "customers", Customer, "cust_id")
-```
+There is no customer repository anymore. The table is gone, the DTOs are gone, and `/api/customers` routes are gone. Its old methods (`get_by_email`, `get_by_phone`, `is_email_taken`, `is_phone_registered`, `is_user_registered`) no longer exist.
 
-### Custom methods
+**What remains:**
 
-| Method | Behavior | Status |
+| Location | Residual reference | Fix |
 |---|---|---|
-| `get_by_email(email)` | Runs a select but **returns nothing** | 🐞 Always `None` |
-| `get_by_phone(phone)` | Runs a select but **returns nothing** | 🐞 Always `None` |
-| `is_email_taken(email)` | `select(count=exact, head=True)` → `validate_existence` | ✅ |
-| `is_phone_registered(phone)` | Same pattern | ✅ |
-| `is_user_registered(cust_id)` | Same pattern on `cust_id` | ✅ |
+| `app/repository/__init__.py:4` | `from .customer_repo import CustomerRepository` | Delete the import + `__all__` entry |
+| `app/repository/__init__.py:21` | `"CustomerRepository"` in `__all__` | Delete |
+| `app/api/deps.py:8` | `from app.repository import *` still triggers the broken package import; the `get_customer_repository` factory was already removed | Replace the star import with explicit imports |
+| `app/api/endpoints/auth.py` | Entire module commented out; no `router` object. Old `CustomerRepository(...)` calls survive only in comments (lines 50, 106) | Restore a minimal router or remove the `main.py` import; delete commented handlers |
 
-### Issues
-
-- `get_by_email` and `get_by_phone` omit `return`. Any caller gets `None` even when a row exists. They are currently unused, but are a trap.
-- `get_by_email` is not used by auth; `require_admin` uses `StaffRepository.get_by_email`, which does return.
+Guest contact data belongs in `delivery` / `pick_up`, not in a customer repository.
 
 ---
 
@@ -159,7 +153,7 @@ if current:
 
 | Method | Behavior |
 |---|---|
-| `get_orders_by_customer(cust_id)` | `select("*").eq("cust_id", cust_id)` → `list[Order]` |
+| `get_orders_by_customer(cust_id)` ⚠️ | `select("*").eq("cust_id", cust_id)` → `list[Order]` — **obsolete** with guest ordering |
 | `get_orders_between(week_start, week_end)` | `select("*").gte("ord_time", start).lte("ord_time", end)` → `list[Order]` |
 | `get_orders_with_details(limit, offset)` | Nested PostgREST join, ordered by `ord_time desc`, ranged |
 
@@ -183,12 +177,13 @@ self.table.select("""
 """).order("ord_time", desc=True).range(offset, offset + limit - 1)
 ```
 
-- `customers!inner` excludes orders whose customer is missing.
+- `customers!inner` **cannot resolve**: the `customers` table was deleted. Replace it with `delivery` / `pick_up` fields or remove the join.
 - `cart` is a left join by default, so orders without cart lines still appear.
 - Aliases `cart_quan → quantity` and `prod_price → prod_price_per_item`.
-- **Selects `total_amount`, which does not exist in the DDL.**
-- Relies on PostgREST detecting FKs from `orders.cust_id` and `cart.prod_id`.
+- `total_amount` **does exist** in `07_orders.sql`; the select is valid.
+- Relies on PostgREST detecting FKs from `cart.prod_id`; the `orders.cust_id` FK is dangling.
 - No count query, so the client cannot know total pages.
+- `get_orders_by_customer` is only reachable from the obsolete `GET /orders/customer/{customer_id}` route and should be deleted with [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
 
 ---
 
@@ -230,7 +225,7 @@ super().__init__(supabase, "cart", Cart, "cust_id")   # ⚠️ cart has no cust_
 ### Notes
 
 - `DeliveryRepository` and `PickUpRepository` use `fulfillment_id` as their primary key, matching the 1:1 subtype design.
-- `create` on delivery/pickup fails because the create models omit `fulfillment_id` (see [MODELS.md](MODELS.md#8-fulfillment-models--appmodelfullfillementpy)).
+- `create` on delivery/pickup fails because the create models omit `fulfillment_id` (see [MODELS.md](MODELS.md#8-fulfillment-models--appdtofullfillementpy)).
 - No repository composes "create fulfillment + subtype" atomically.
 - `get_deliveries_by_rider` returns models.
 
@@ -304,7 +299,7 @@ class RiderRepository(BaseRepository[Rider, RiderCreate, RiderUpdate]):
 | Check constraint violation | PostgREST error exception | 500 |
 | `count` missing | `RuntimeError` | 500 |
 
-There is no mapping from Postgres error codes to HTTP statuses. A duplicate email returns 400 only because the endpoint pre-checks with `is_email_taken`; a race between the check and insert returns 500.
+There is no mapping from Postgres error codes to HTTP statuses. A unique violation returns 500; statuses are only mapped when an endpoint pre-checks (and a race between the check and insert still returns 500).
 
 ---
 
@@ -320,12 +315,12 @@ There is no mapping from Postgres error codes to HTTP statuses. A duplicate emai
 
 ### Priority fixes
 
+- [ ] **Unblock imports:** remove `CustomerRepository` from `repository/__init__.py` and replace `deps.py`'s star import with explicit imports. (`customer_service.py` is already deleted.)
+- [ ] `OrderRepository`: replace `customers!inner` with guest/delivery fields; delete `get_orders_by_customer`.
 - [ ] `CartRepository`: change `pk_field` to `ord_id` (or add a real `cart_id`), and fix `check_item_in_cart` columns.
-- [ ] `CustomerRepository.get_by_email` / `get_by_phone`: add `return`.
 - [ ] `RiderRepository`: implement `update_location` **and** add the column, or delete the route.
 - [ ] `InventoryRepository.adjust_stock`: move to an atomic RPC with sufficiency check.
 - [ ] `CartRepository.create_order_line`: single bulk insert.
-- [ ] `OrderRepository`: remove `total_amount` from the select until the column exists (or add the column).
 - [ ] `BaseRepository`: raise a typed `NotFoundError` instead of returning `[]` from update/delete.
 - [ ] Add pagination helpers (`limit`, `offset`, `order`).
 

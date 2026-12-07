@@ -1,8 +1,10 @@
 # Authentication & Authorization
 
-**Supabase Auth issues the identity. FastAPI verifies it. The database should enforce the rest.**
+**Staff/admin only. Supabase Auth issues the identity; FastAPI verifies it. Guests order without an account.**
 
-This document covers the current auth implementation, the exact checks performed, and the gaps that make most of the API open.
+This document covers the current auth implementation, the exact checks performed, and the gaps that make most of the API open. It reflects the kiosk pivot: the `customers` table, customer DTOs, customer repository, and `/api/customers` routes are gone.
+
+> **Startup blocker:** `app/repository/__init__.py:4` still imports the deleted `customer_repo`, so `import app.api.auth` fails before any check runs. After that is fixed, `main.py:14` fails importing `router` from the fully commented-out `auth.py`. See [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
 
 ---
 
@@ -10,32 +12,43 @@ This document covers the current auth implementation, the exact checks performed
 
 ```mermaid
 flowchart LR
-    U["Browser"] -->|"OAuth / email login"| SA["Supabase Auth"]
-    SA -->|"access token (JWT)"| U
-    U -->|"Authorization: Bearer<br/>or sb-access-token cookie"| API["FastAPI"]
+    K["Kiosk / guest<br/>(no account)"] -->|"public catalog + order"| API["FastAPI"]
+    S["Staff browser"] -->|"email/password or OAuth"| SA["Supabase Auth"]
+    SA -->|"access token (JWT)"| S
+    S -->|"Authorization: Bearer<br/>or sb-access-token cookie"| API
     API -->|"JWKS"| SA
-    API -->|"service role / anon"| PG[("PostgreSQL")]
+    API -->|"anon / service role"| PG[("PostgreSQL")]
 ```
 
-- **Supabase Auth is the identity provider.** The backend never creates passwords or issues tokens.
-- **The JWT is the source of identity.** `sub` is the user UUID; `email` is the login email; `app_metadata.provider` is the OAuth provider.
-- **The backend maps identity to domain roles:**
-  - `staff` table → employee (`admin`, `manager`, `baker`)
-  - `customers` table → customer profile
-- **Two Supabase clients exist:** anon (RLS-bound) and service role (bypasses RLS). See [CONFIGURATION.md](CONFIGURATION.md).
+- **Supabase Auth is the identity provider for staff.** The backend never creates passwords or issues tokens.
+- **The JWT is the source of staff identity.** `sub` is the staff user UUID; `email` is the login email; `app_metadata.provider` is the OAuth provider.
+- **The only domain identity table is `staff`** (`admin`, `manager`, `baker`). There is no customer identity mapping.
+- **Two Supabase clients exist:** anon (RLS-bound) and service role (bypasses RLS) for staff invites and other privileged writes. See [CONFIGURATION.md](CONFIGURATION.md).
+
+### Guest identity is per order, not per account
+
+A guest never signs in. Whatever identifies them belongs to the order:
+
+- `delivery.contact_name` / `contact_number` / address, or
+- `pickup` schedule details, and
+- the order itself (`ord_id`) used for status lookup.
+
+There is no persistent guest profile to authorize against. Any "who owns this order" rule must therefore be based on an order-level secret/code or verified contact details — not `auth.uid() = cust_id`, because `cust_id` is being removed.
 
 ---
 
 ## 2. Token acquisition (frontend)
 
-The frontend uses the Supabase JS client to sign in. The resulting access token is sent to the backend in one of two ways:
+The staff dashboard uses the Supabase JS client to sign in. The resulting access token is sent to the backend in one of two ways:
 
 | Transport | Header/Cookie | Used by |
 |---|---|---|
 | Bearer header | `Authorization: Bearer <jwt>` | API calls from callback/auth flows |
 | Cookie | `sb-access-token=<jwt>` | Dashboard/browser calls |
 
-The backend reads **both**. The cookie name `sb-access-token` is a custom name; Supabase SSR normally uses `sb-<project-ref>-auth-token` (often chunked). The frontend's manual `document.cookie` write is what makes this work today. See [§8 Cookie & session hygiene](#8-cookie--session-hygiene).
+The backend reads **both**. The cookie name `sb-access-token` is a custom name; Supabase SSR normally uses `sb-<project-ref>-auth-token` (often chunked). The frontend's manual `document.cookie` write is what makes this work today. See [§9 Cookie & session hygiene](#9-cookie--session-hygiene).
+
+Guests send neither header nor cookie. Public routes must work with no token at all.
 
 ---
 
@@ -95,6 +108,7 @@ def get_current_user(
 - Accepting both `HS256` and `ES256` is suspicious. Supabase projects using the legacy JWT secret sign with HS256, but the JWKS endpoint exposes asymmetric keys. `PyJWKClient.get_signing_key_from_jwt` selects a key by `kid`; legacy HS256 tokens may not resolve. `SUPABASE_JWT_SECRET` is required by config but never used.
 - JWKS is fetched lazily on first request; an unreachable Supabase Auth makes every authenticated request fail.
 - No token revocation check beyond expiry. Supabase refresh/logout invalidation is not consulted.
+- This dependency is **staff-facing only**. Do not attach it to guest order routes.
 
 ---
 
@@ -138,16 +152,20 @@ def require_admin(
 
 ### Who uses it today
 
-- `GET /api/customers`
-- `POST/PUT/DELETE /api/products`
+Six routes declare `require_admin`:
+
+- `GET /api/orders`
 - `GET /api/orders/admin/details`
+- `POST /api/products`
+- `PUT /api/products/{product_id}`
+- `DELETE /api/products/{product_id}`
 - `POST /api/admin/invite-staff`
 
-That is **6 of 63 routes**. Four more use `get_current_user`, four declare a malformed `verify_ownership`, and 49 are public. Everything not listed above is unguarded today.
+Four order routes declare the legacy `verify_ownership` dependency; all other routes are public. Counts: **10 guarded, 47 public, 57 remaining routes** — but the app does not boot, so 0 are reachable today.
 
 ---
 
-## 5. `verify_ownership`
+## 5. `verify_ownership` (obsolete)
 
 **File:** `app/api/auth.py`
 
@@ -165,156 +183,119 @@ def verify_ownership(
     return order
 ```
 
-### Intended use
+### Why it no longer fits
 
-Protect order read/update/delete/bill so a customer can only touch their own order.
+- **It compares a staff JWT `sub` to `orders.cust_id`.** Guest orders have no Supabase user, so no legitimate caller can pass.
+- **Admins are blocked.** There is no admin bypass, so an admin updating any order fails the comparison.
+- **The dependency list syntax is fixed** (`dependencies=[Depends(verify_ownership)]`), but the route set still includes `GET /orders/customer/{customer_id}`, which has no `order_id` parameter. FastAPI would treat `order_id` as a required query parameter.
+- **`GET /orders/{id}` is public**, so ownership is not actually enforced where it matters.
 
-### Current state
+### What replaces it
 
-- **It is not wired correctly.** `orders.py` uses `dependencies=Depends(verify_ownership)` instead of `dependencies=[Depends(verify_ownership)]`. FastAPI raises `TypeError: 'Depends' object is not iterable` at route registration.
-- **Wrong parameter for one route.** `GET /orders/customer/{customer_id}` has no `order_id`; FastAPI would require `order_id` as a query parameter.
-- **Admins are blocked.** An admin updating any order fails the `sub == cust_id` check. There is no admin bypass.
-- **Depends on `Order.total_amount`.** `get_by_id` validates the full model; the missing DB column can make ownership checks fail before the comparison.
+With customer accounts gone, there is no `sub` to compare. Options, in order of preference:
 
-### Correct pattern
+1. **Admin-only writes.** Put `require_admin` on `PUT /api/orders/{id}`, `DELETE /api/orders/{id}`, and the bill route. Guests never mutate orders after creation.
+2. **Order lookup by opaque code.** For guest status checks, add a non-sequential `order_code` (or signed token) returned at creation and required for `GET /api/orders/{id}`. Do not rely on sequential `ord_id`.
+3. **Contact verification.** For pickup/delivery changes, require the contact number on the order in addition to the order code.
 
-```python
-# router-level for customer-scoped routes
-router = APIRouter(
-    prefix="/orders",
-    tags=["orders"],
-    dependencies=[Depends(get_current_user)],
-)
-
-# per-route ownership
-@router.get("/{order_id}")
-def get_order(
-    order_id: int,
-    current_user: dict = Depends(get_current_user),
-    repo: OrderRepository = Depends(get_order_repository),
-):
-    order = repo.get_by_id(order_id)
-    if not order:
-        raise HTTPException(404, "Order not found")
-    if str(order.cust_id) != str(current_user["sub"]) and not is_admin(current_user):
-        raise HTTPException(403, "Forbidden: Not your order")
-    return order
-```
-
-For list-by-customer, scope by `sub` instead of accepting an arbitrary `customer_id`:
-
-```python
-@router.get("/mine")
-def get_my_orders(
-    current_user: dict = Depends(get_current_user),
-    repo: OrderRepository = Depends(get_order_repository),
-):
-    return repo.get_orders_by_customer(current_user["sub"])
-```
+Delete `verify_ownership` and `get_orders_by_customer`/`GET /orders/customer/{customer_id}` as part of [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
 
 ---
 
-## 6. `/auth/me` identity sync
+## 6. `/auth` routes
 
 **File:** `app/api/endpoints/auth.py`
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant FE as Frontend
-    participant API as GET /api/auth/me
-    participant JWT as get_current_user
-    participant SA as supabase_admin
-    participant DB as PostgreSQL
+The file is **entirely commented out** — there is no `router` object at all. `app/main.py:14` still does `from app.api.endpoints.auth import router as auth_router`, so after the customer import is removed the app fails with `ImportError: cannot import name 'router'`. Even if that import succeeded, `main.py:49` registers `auth_router` the same way.
 
-    FE->>API: Bearer token / cookie
-    API->>JWT: verify
-    JWT-->>API: {sub, email, user_metadata, app_metadata}
-    API->>API: require sub + email
-    API->>SA: select staff_id where staff_id = sub
-    SA->>DB: SQL (service role)
-    alt staff row exists
-        API-->>FE: {user: {role: "admin"}}
-    else customer
-        API->>SA: select cust_id where cust_id = sub
-        alt not registered
-            API->>SA: insert customer from metadata
-        end
-        API-->>FE: {user: {role: "customer"}}
-    end
+```python
+# The entire module is comments today:
+# router = APIRouter(prefix="/auth", tags=["auth"])
+# @router.get("/me", ...)
+# def sync_user_profile(...):
+#     ...
 ```
 
-### Details
+Current facts:
 
-- Uses the **service-role** client, so it bypasses RLS.
-- Name parsing uses `nameparser.HumanName` and title-cases each part.
-- `cust_middlename` is stored as `""` when absent.
-- `cust_cont_no` falls back to `"Not Provided"`.
-- Any staff row is reported as `role: "admin"`, regardless of the actual `role` column.
-- The staff lookup is by `staff_id = sub`; `require_admin` looks up by **email**. These are different keys and can disagree.
+- **Zero routes** are exported, and zero routes are registered.
+- The module does not import `CustomerRepository` at module level; the old customer logic survives only inside commented-out blocks (`CustomerRepository(...)` calls at lines 50 and 106).
+- Everything else — `APIRouter`, `get_current_user`, `supabase_admin`, `HumanName`, `HTTPException` — is commented out too.
+- There is **no** `/auth/me`, `/auth/login`, `/auth/logout`, or `/auth/refresh` route today.
+- The frontend should derive staff identity from the Supabase session and `staff` role lookups, or wait for a rebuilt `/auth/me`.
 
-### Errors
+When rebuilt, `/auth/me` should return only staff shape:
 
-| Condition | Response |
-|---|---|
-| Missing `sub` | `401 Invalid token claims: missing 'sub' (user identifier).` |
-| Missing `email` | `401 Invalid token claims: missing account 'email'.` |
-| DB failure | `500 Identity synchronization engine failure. Please try again later.` |
+```json
+{
+  "user": {
+    "id": "uuid",
+    "email": "baker@example.com",
+    "role": "admin",
+    "staff_id": "uuid"
+  }
+}
+```
 
-### Defect
+No customer branch, no profile insert, no name parsing.
 
-`from app.api.deps import get_current_user` is wrong; `get_current_user` lives in `app.api.auth`. This is one of the three import errors that prevent startup.
+### Defect history
+
+The old handler imported `get_current_user` from `app.api.deps` instead of `app.api.auth`, and lazily provisioned customer rows. Both bugs are gone only because the whole module is commented out. The remaining blocker is that `main.py` still imports a `router` the module no longer defines.
 
 ---
 
-## 7. Database RLS
+## 7. Guest order access model
+
+Guest ordering creates rows without a JWT. The backend must not trust a client-supplied identity, and there is no `cust_id` to trust anyway.
+
+| Operation | Proposed access |
+|---|---|
+| `GET /products`, `GET /products/{id}` | Public |
+| `POST /orders` | Public; backend ignores any client `cust_id` and computes money |
+| `POST /delivery`, `POST /pickup` | Public; contact details are the guest's own data |
+| `GET /orders/{id}` | Requires an order code/token, not just `ord_id` |
+| `PUT/DELETE /orders/{id}`, bill | Admin only |
+| `GET /orders` (list), admin dashboard | Admin only |
+| `/cart`, `/inventory`, `/bom`, `/fulfillment`, `/delivery` admin operations, `/riders`, `/reports` | Staff/admin only |
+
+Notes:
+
+- `POST /orders` currently still requires `cust_id` and `total_amount` in `CreateOrderRequest`; both are kiosk-legacy defects ([P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete)).
+- `GET /orders/{id}` is currently public and accepts sequential integer IDs, so anyone can enumerate orders. Treat this as an open issue even after the customer cleanup.
+- Guest cart rows currently use a `cust_id`-based primary key in code (`CartRepository(pk_field="cust_id")`) while the SQL `cart` table has no such column. The target is an order-scoped cart keyed by `cart_id` or `(ord_id, prod_id)`.
+
+---
+
+## 8. Database RLS
 
 The SQL files do **not** enable Row Level Security. If RLS is off, the anon key can read/write all tables, and the endpoint guards are the only protection. If RLS is on without policies, the anon client (used by `require_admin`) cannot read `staff`, breaking admin checks.
 
-### Recommended policy model
+### Recommended policy model (11 tables, no customers)
 
 ```sql
 -- Enable RLS everywhere
-alter table customers        enable row level security;
-alter table orders           enable row level security;
-alter table cart             enable row level security;
-alter table gcash_payments   enable row level security;
-alter table products         enable row level security;
-alter table inventory        enable row level security;
-alter table bom              enable row level security;
-alter table rider            enable row level security;
-alter table fulfillment      enable row level security;
-alter table delivery         enable row level security;
-alter table pick_up          enable row level security;
-alter table staff            enable row level security;
+alter table staff          enable row level security;
+alter table orders         enable row level security;
+alter table cart           enable row level security;
+alter table gcash_payments enable row level security;
+alter table products       enable row level security;
+alter table inventory      enable row level security;
+alter table bom            enable row level security;
+alter table rider          enable row level security;
+alter table fulfillment    enable row level security;
+alter table delivery       enable row level security;
+alter table pick_up        enable row level security;
 
 -- Public catalog
 create policy "products are public"
     on products for select using (true);
 
--- Customers can see/update only themselves
-create policy "customers read self"
-    on customers for select using (auth.uid() = cust_id);
-create policy "customers update self"
-    on customers for update using (auth.uid() = cust_id);
+-- A staff member can read their own row (needed by require_admin with the anon client)
+create policy "staff read self"
+    on staff for select using (auth.uid() = staff_id);
 
--- Customers own their orders
-create policy "orders read own"
-    on orders for select using (auth.uid() = cust_id);
-create policy "orders insert own"
-    on orders for insert with check (auth.uid() = cust_id);
-
--- Cart and payments inherit order ownership
-create policy "cart read own"
-    on cart for select using (
-        exists (select 1 from orders o where o.ord_id = cart.ord_id and o.cust_id = auth.uid())
-    );
-create policy "gcash read own"
-    on gcash_payments for select using (
-        exists (select 1 from orders o where o.ord_id = gcash_payments.ord_id and o.cust_id = auth.uid())
-    );
-
--- Staff-only tables
+-- Staff-only tables and writes
 create or replace function public.is_staff()
 returns boolean
 language sql
@@ -327,22 +308,27 @@ $$;
 
 create policy "staff manage inventory" on inventory
     for all using (public.is_staff());
--- repeat for bom, rider, fulfillment, delivery, pick_up, staff, and full access to orders/customers
+-- repeat for bom, rider, fulfillment, delivery, pick_up, staff,
+-- and all writes to products, orders, cart, gcash_payments
 ```
+
+Guest inserts (orders, delivery, pickup, cart) go through the FastAPI backend using the service-role client, which bypasses RLS. Do **not** add anon insert policies for guest data unless the kiosk talks to PostgREST directly.
 
 > The service-role key bypasses RLS. Keep it server-side only. The anon key is safe to expose only if every table has correct policies.
 
 ### Policy/testing checklist
 
-- [ ] RLS enabled on all 12 tables.
-- [ ] Anon key cannot `select * from customers` or `orders`.
-- [ ] A customer JWT can select only its own `orders`, `cart`, `gcash_payments`.
+- [ ] RLS enabled on all 11 tables.
+- [ ] `customers` no longer exists and has no policies.
+- [ ] Anon key cannot `select * from orders`, `cart`, or `gcash_payments`.
 - [ ] A staff JWT can manage catalog/inventory/fulfillment.
-- [ ] `require_admin` works with RLS enabled (switch it to the service client or add a staff read policy).
+- [ ] A staff JWT can read its own `staff` row.
+- [ ] `require_admin` works with RLS enabled (staff read policy or service client).
+- [ ] Guest order creation still works through the backend service client.
 
 ---
 
-## 8. Cookie & session hygiene
+## 9. Cookie & session hygiene
 
 Current frontend behavior (from the full-stack review):
 
@@ -359,54 +345,59 @@ Current frontend behavior (from the full-stack review):
 - Keep access tokens short-lived and rely on refresh tokens.
 - Never log tokens. (The current backend does **not** print tokens; earlier review findings have been removed.)
 
+Guest sessions need no cookie at all. If you introduce an order-access cookie or token, scope it to one order and keep it short-lived.
+
 ---
 
-## 9. Authorization gaps
+## 10. Authorization gaps
 
 | Resource | Read | Write | Correct? |
 |---|---|---|---|
 | Products | Public | Admin | ✅ intended |
-| Customers | Any JWT (by id), admin (list) | Any JWT (by id), public create | ❌ no ownership on read/update/delete; public create |
-| Orders | Public (list/get), broken ownership on some | Public create, broken ownership on update/delete | ❌ |
+| Orders — list/admin view | Admin | Admin | ✅ intended |
+| Orders — create | Public (guest) | Public (guest) | ⚠️ intended, but body still trusts `cust_id` / `total_amount` |
+| Orders — get by id | Public | — | ❌ sequential-ID enumeration; no order code |
+| Orders — update/delete/bill | Legacy `verify_ownership` (unusable) | Legacy `verify_ownership` | ❌ needs admin-only |
+| Orders — by customer | Legacy `verify_ownership` | — | ❌ obsolete with customer accounts |
 | Cart | Public | Public | ❌ |
 | Inventory | Public | Public | ❌ |
 | BOM | Public | Public | ❌ |
 | Fulfillment/Delivery/Pickup | Public | Public | ❌ |
 | Riders | Public | Public | ❌ |
 | Reports | Public | — | ❌ financial data |
-| Staff invites | — | Admin (broken import) | ⚠️ |
+| Staff invites | — | Admin (blocked by imports) | ⚠️ |
+| ~~Customers~~ | — | — | **Removed** |
 
 ### Attack scenarios enabled today
 
-1. **Scrape all orders and customers** with `GET /api/orders` / `GET /api/customers` (list needs admin, but order list is open).
-2. **Place an order as another customer** with any `cust_id` and a ₱0.01 `total_amount`.
+1. **Enumerate every order** with `GET /api/orders/1`, `/2`, `/3` — no auth and no ownership check.
+2. **Place an order with any `cust_id` and a ₱0.01 `total_amount`** because `POST /api/orders` trusts the request body.
 3. **Wipe inventory** by calling `PATCH /api/inventory/{id}/adjust-stock?amount=-999999`.
-4. **Change any product price** because product writes only need admin (okay) — but inventory/BOM writes need nothing, so an attacker can alter recipes and stock.
+4. **Alter recipes and stock** because inventory/BOM writes need no auth.
 5. **Delete riders/fulfillments** and disrupt operations.
 6. **Read weekly revenue** from `/api/reports/weekly`.
 
 ---
 
-## 10. Target auth architecture
+## 11. Target auth architecture
 
 ```mermaid
 flowchart TD
     R["Router"] --> G{"Guard"}
-    G -->|"public catalog"| PUB["GET /products"]
-    G -->|"authenticated"| CU["get_current_user"]
+    G -->|"public catalog"| PUB["products reads"]
+    G -->|"guest order"| GUEST["create + lookup<br/>order code/token"]
     G -->|"staff"| ST["require_staff"]
     G -->|"admin"| AD["require_admin"]
-    CU --> OWN["ownership service<br/>scope by sub"]
     ST --> SVC["services"]
     AD --> SVC
-    OWN --> SVC
+    GUEST --> SVC
     SVC --> REPO["repositories<br/>service client where needed"]
 ```
 
 ### Implementation order
 
-1. **Consolidate auth in one module.** Move `get_current_user`, `require_admin`, `verify_ownership` into `app/api/deps.py` (or import from `app.api.auth` everywhere) and fix the three bad imports.
-2. **Fix the dependency list syntax** in `orders.py`.
+1. **Finish the kiosk cleanup.** Remove `CustomerRepository` from `app/repository/__init__.py`, replace `deps.py`'s star import with explicit imports, remove the `customer` import/router from `main.py`, and drop `cust_id` from DTOs/SQL. (`customer_service.py` is already deleted.)
+2. **Keep auth in one module.** `get_current_user` and `require_admin` in `app/api/auth.py`; import them from there everywhere. Do not resurrect `verify_ownership`.
 3. **Add router-level guards:**
    ```python
    router = APIRouter(
@@ -415,27 +406,30 @@ flowchart TD
        dependencies=[Depends(require_admin)],
    )
    ```
-4. **Derive identity server-side** for orders and customers; never trust body `cust_id`.
-5. **Add `require_staff`** that accepts `admin`, `manager`, `baker` where appropriate, and keep `require_admin` for destructive operations.
-6. **Use the service client for staff lookups**, or add an RLS policy allowing authenticated users to read their own staff row.
-7. **Enable RLS** and test with the anon key.
-8. **Implement logout** and secure cookie handling.
+4. **Keep guest routes explicitly public.** `GET /products`, `POST /orders`, delivery/pickup creation, and order lookup by code.
+5. **Derive money server-side.** Remove `cust_id` and `total_amount` from the guest request contract; compute totals from cart + product prices.
+6. **Add `require_staff`** that accepts `admin`, `manager`, `baker` where appropriate, and keep `require_admin` for destructive operations.
+7. **Use the service client for staff lookups**, or add an RLS policy allowing authenticated users to read their own staff row.
+8. **Enable RLS** and test with the anon key.
+9. **Implement logout** and secure cookie handling.
 
 ---
 
-## 11. Auth checklist
+## 12. Auth checklist
 
-- [ ] `import app.main` succeeds.
-- [ ] `GET /api/auth/me` returns `role` for a real Supabase user.
-- [ ] Customer JWT cannot read another customer's profile.
-- [ ] Customer JWT cannot read another customer's orders.
-- [ ] Customer JWT cannot update/delete another customer's order.
-- [ ] Admin JWT can manage all orders.
-- [ ] Anon request to `/api/orders` returns 401.
+- [ ] `import app.main` succeeds (customer imports removed).
+- [ ] `/auth` either exports a real staff-only router or is removed from `main.py`; no commented customer handler remains.
+- [ ] Guest `POST /api/orders` works without any token.
+- [ ] Guest `GET /api/orders/{id}` requires an order code/token, not a raw sequential ID.
+- [ ] Anon request to `/api/orders` (list) returns 401.
 - [ ] Anon request to `/api/inventory` returns 401.
+- [ ] Anon request to `/api/reports/weekly` returns 401.
+- [ ] Admin JWT can manage all orders.
 - [ ] `manager` can access the routes it should.
+- [ ] No route calls `verify_ownership` or `get_orders_by_customer`.
 - [ ] Service-role key never appears in client bundles or logs.
 - [ ] RLS blocks direct anon PostgREST access.
+- [ ] `customers` table and all customer policies are gone.
 
 ---
 

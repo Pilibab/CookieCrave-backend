@@ -1,8 +1,8 @@
 # API Reference
 
-**FastAPI · base path `/api` · 63 routes · OpenAPI at `/docs` (once the app boots)**
+**FastAPI · base path `/api` · 57 routes · OpenAPI at `/docs` (once the app boots)**
 
-This is the complete route inventory with request/response shapes, auth requirements, and known defects. It reflects the current code, not the intended design.
+This is the complete route inventory with request/response shapes, auth requirements, and known defects. It reflects the current code, not the intended design. The `/api/customers` surface (5 routes) and `/api/auth/me` are gone/commented out after the kiosk pivot.
 
 ---
 
@@ -13,13 +13,13 @@ This is the complete route inventory with request/response shapes, auth requirem
 | Base URL (dev) | `http://localhost:8000` |
 | API prefix | `/api` (all routers except `GET /`) |
 | Content type | `application/json` |
-| Auth | `Authorization: Bearer <supabase-jwt>` **or** `sb-access-token` cookie |
+| Auth | Staff/admin only: `Authorization: Bearer <supabase-jwt>` **or** `sb-access-token` cookie. Guest routes take no token. |
 | Validation errors | `422` with FastAPI's `{"detail": [...]}` |
 | Business errors | `400` / `404` / `403` / `500` with `{"detail": "message"}` |
 | Success delete | `{"message": "…"}` |
 | Docs | `/docs`, `/redoc`, `/openapi.json` |
 
-> Auth is **opt-in per route**. Only 10 of 63 routes declare a guard, 4 more declare a malformed one, and 3 routers currently fail to import. See [AUTH.md](AUTH.md) and the coverage matrix below.
+> Auth is **opt-in per route**. Only 10 of 57 remaining routes declare a guard; 47 are public. The app does not boot: `customer_repo` is still imported by `repository/__init__.py`, `main.py` still imports the deleted customer router, and `main.py:14` imports `router` from the fully commented-out `auth.py`. See [AUTH.md](AUTH.md) and the coverage matrix below.
 
 ---
 
@@ -33,9 +33,11 @@ This is the complete route inventory with request/response shapes, auth requirem
 
 ### Auth
 
+The `/auth` router is still registered, but **every route is commented out**. There are no active auth endpoints.
+
 | Method | Path | Auth | Handler |
 |---|---|---|---|
-| `GET` | `/api/auth/me` | JWT | `endpoints.auth.sync_user_profile` |
+| — | — | — | *(0 active routes)* |
 
 ### Admin
 
@@ -43,15 +45,19 @@ This is the complete route inventory with request/response shapes, auth requirem
 |---|---|---|---|
 | `POST` | `/api/admin/invite-staff` | Admin | `endpoints.admin.invite_staff_member` |
 
-### Customers
+### Customers — removed
 
-| Method | Path | Auth | Handler |
-|---|---|---|---|
-| `POST` | `/api/customers` | **Public** | `create_customer` |
-| `GET` | `/api/customers` | Admin | `get_all_customers` |
-| `GET` | `/api/customers/{customer_id}` | JWT | `get_customer_by_id` |
-| `PUT` | `/api/customers/{customer_id}` | JWT | `update_customer` |
-| `DELETE` | `/api/customers/{customer_id}` | JWT | `delete_customer` |
+The `customers` router, `Customer*` DTOs, and `CustomerRepository` were deleted in the kiosk pivot. The five old routes no longer exist:
+
+| Method | Old path | Status |
+|---|---|---|
+| `POST` | `/api/customers` | ❌ Deleted |
+| `GET` | `/api/customers` | ❌ Deleted |
+| `GET` | `/api/customers/{customer_id}` | ❌ Deleted |
+| `PUT` | `/api/customers/{customer_id}` | ❌ Deleted |
+| `DELETE` | `/api/customers/{customer_id}` | ❌ Deleted |
+
+Guest contact details now belong on `delivery` / `pickup` rows. See [DATABASE.md §3.2](DATABASE.md#32-customers--removed-kiosk-pivot).
 
 ### Products
 
@@ -67,13 +73,13 @@ This is the complete route inventory with request/response shapes, auth requirem
 
 | Method | Path | Auth | Handler |
 |---|---|---|---|
-| `POST` | `/api/orders` | **Public** | `create_order` |
-| `GET` | `/api/orders` | **Public** | `get_all_orders` |
+| `POST` | `/api/orders` | **Public** (guest) | `create_order` |
+| `GET` | `/api/orders` | Admin | `get_all_orders` |
 | `GET` | `/api/orders/{order_id}` | **Public** | `get_order_by_id` |
-| `GET` | `/api/orders/customer/{customer_id}` | ⚠️ Broken | `get_orders_by_customer` |
-| `PUT` | `/api/orders/{order_id}` | ⚠️ Broken | `update_order` |
-| `GET` | `/api/orders/{order_id}/bill` | ⚠️ Broken | `get_final_bill` |
-| `DELETE` | `/api/orders/{order_id}` | ⚠️ Broken | `delete_order` |
+| `GET` | `/api/orders/customer/{customer_id}` | ⚠️ Legacy `verify_ownership` | `get_orders_by_customer` |
+| `PUT` | `/api/orders/{order_id}` | ⚠️ Legacy `verify_ownership` | `update_order` |
+| `GET` | `/api/orders/{order_id}/bill` | ⚠️ Legacy `verify_ownership` | `get_final_bill` |
+| `DELETE` | `/api/orders/{order_id}` | ⚠️ Legacy `verify_ownership` | `delete_order` |
 | `GET` | `/api/orders/admin/details` | Admin | `get_admin_orders_debug` |
 
 ### Cart
@@ -164,13 +170,13 @@ This is the complete route inventory with request/response shapes, auth requirem
 
 | Guard | Routes | Notes |
 |---|---:|---|
-| None (public) | 49 | Includes all writes to cart, inventory, BOM, fulfillment, delivery, pickup, riders |
-| `get_current_user` | 4 | `/auth/me`, customer read/update/delete |
-| `require_admin` | 6 | customer list, product create/update/delete, order admin details, admin invite |
-| Broken `verify_ownership` | 4 | Order update/delete/bill/customer list — currently crash at startup |
-| **Total** | **63** | 10 declared guards, 4 malformed |
+| None (public) | 47 | Includes guest order create/get, products reads, and all writes to cart, inventory, BOM, fulfillment, delivery, pickup, riders |
+| `get_current_user` | 0 | `/auth/me` is commented out; no route uses it directly |
+| `require_admin` | 6 | Product create/update/delete, order list, order admin details, admin invite |
+| Legacy `verify_ownership` | 4 | Order update/delete/bill/customer list — can never pass without a customer JWT |
+| **Total** | **57** | 10 declared guards, 47 public |
 
-> Four order routes are counted as broken rather than guarded. See §6.4. Three routers (`admin`, `customer`, `auth`) also fail to import, so **no route is reachable today**.
+> 5 customer routes and 1 auth route were removed/commented out (63 → 57). The `admin`, `orders`, and `auth` modules import auth from the right place now, but `repository/__init__.py` imports the deleted customer repo, so **no route is reachable today**.
 
 ---
 
@@ -187,42 +193,18 @@ Public health/hello.
 
 ---
 
-### `GET /api/auth/me`
+### `/api/auth/*` — no active routes
 
-Validates the JWT and returns a normalized profile. Lazily provisions a `customers` row on first login.
+`app/api/endpoints/auth.py` still defines the `/auth` router and registers it under `/api`, but the entire `GET /me` handler is commented out. There is no login, logout, refresh, or profile endpoint in this service.
 
-**Auth:** Bearer token or `sb-access-token` cookie.
+Current status:
 
-**Behavior**
-1. Requires `sub` and `email` claims (401 otherwise).
-2. Looks up `staff` by `staff_id = sub` using the **service-role** client.
-3. If found → returns `role: "admin"`.
-4. If not found → checks `customers` by `sub`; if absent, creates one from JWT metadata:
-   - name from `user_metadata.full_name` / `name` / email local-part
-   - `HumanName` splits first/middle/last and title-cases
-   - provider from `app_metadata.provider` (default `"google"`)
-   - phone from `phone` or `"Not Provided"`
-5. Returns `role: "customer"`.
+- `GET /api/auth/me` → **404** (route does not exist).
+- The whole module — including `router = APIRouter(...)` — is commented out, so `main.py:14` fails to import `router`.
+- The old handler lazily provisioned a `customers` row from JWT metadata. That design is obsolete with guest ordering.
+- When rebuilt, `/auth/me` should return staff-only shape: `{user: {id, email, role, staff_id}}`.
 
-**200**
-```json
-{
-  "user": {
-    "id": "uuid",
-    "email": "user@example.com",
-    "name": "Ada Lovelace",
-    "image": "https://…",
-    "role": "customer"
-  }
-}
-```
-
-**Errors:** `401` missing claims, `500` database/sync failure.
-
-**Defects**
-- Imports `get_current_user` from `app.api.deps` (missing) → **app does not import**.
-- `staff` lookup is by id, but `require_admin` looks up by email. An invited staff member whose Auth id matches works here; a staff row with a different id would not.
-- `role` is hard-coded to `"admin"` for any staff row, ignoring `manager`/`baker`.
+See [AUTH.md §6](AUTH.md#6-auth-routes).
 
 ---
 
@@ -247,56 +229,27 @@ No request body.
 ```
 
 **Defects**
-- Imports `require_admin` from the wrong module → **app does not import**.
 - Postgres folds unquoted identifiers to lowercase; `"STAFF"` is quoted in PostgREST and will not resolve to `staff`. The insert fails.
 - Invited role is `manager`, but `require_admin` only accepts `admin`, so invitees cannot use admin routes.
 - `invite_user_by_email` is synchronous in supabase-py v2; calling it without awaiting may be fine, but verify against the installed version.
 
 ---
 
-## 5. Customers
+## 5. Customers — removed
 
-### `POST /api/customers`
+The customer surface was deleted with the kiosk pivot:
 
-**Auth:** none (⚠️).
+| Removed artifact | Status |
+|---|---|
+| `app/api/endpoints/customer.py` | ❌ Deleted |
+| `app/dto/customer.py` (`Customer*` models) | ❌ Deleted |
+| `app/repository/customer_repo.py` (`CustomerRepository`) | ❌ Deleted |
+| `app/db/01_customers.sql` | ❌ Deleted |
+| `POST/GET/PUT/DELETE /api/customers*` | ❌ Gone |
 
-**Body — `CustomerCreate`**
+Guest identity is per order. Use `delivery.contact_name`, `delivery.contact_number`, the delivery address, or the pickup schedule instead of a customer profile. There is no customer sign-in, customer JWT, or customer-scoped authorization left.
 
-```json
-{
-  "cust_id": "8f1c2c9e-…",
-  "cust_firstname": "Ada",
-  "cust_lastname": "Lovelace",
-  "cust_middlename": null,
-  "cust_email": "ada@example.com",
-  "cust_social_provider": "google",
-  "cust_cont_no": "+639171234567"
-}
-```
-
-`cust_id` is **required** and client-supplied. Duplicate email → `400 "Email address already registered."`; duplicate phone (if provided) → `400 "Contact number already registered."`.
-
-**201** → `Customer` (includes `cust_cd`).
-
-**Risks:** unauthenticated account creation with arbitrary UUID; no check that the UUID belongs to a real Auth user.
-
----
-
-### `GET /api/customers`
-
-**Auth:** Admin. **200** → `list[Customer]`. Returns every row (no pagination).
-
-### `GET /api/customers/{customer_id}`
-
-**Auth:** JWT. **200** → `Customer`; `404` if absent. **No ownership check** — any authenticated user can read any customer by UUID.
-
-### `PUT /api/customers/{customer_id}`
-
-**Auth:** JWT. Body `CustomerUpdate` (all optional). **No ownership check.** `404` / `200 Customer`.
-
-### `DELETE /api/customers/{customer_id}`
-
-**Auth:** JWT. **No ownership check.** `404` / `200 {"message": "…"}`. FK restrictions from `orders` will likely cause a 500 once the customer has orders.
+> **Pending cleanup:** `orders.cust_id` still has a foreign key to the missing `customers` table, and `CustomerRepository` is still imported in `repository/__init__.py` (and pulled into `deps.py` by its star import). See [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
 
 ---
 
@@ -356,7 +309,7 @@ No request body.
 
 ### `POST /api/orders`
 
-**Auth:** none (⚠️).
+**Auth:** none — intended for guest/kiosk ordering. Clients send no token.
 
 **Body — `CreateOrderRequest`**
 
@@ -371,6 +324,8 @@ No request body.
 }
 ```
 
+- `cust_id` is **still required** and becomes `orders.cust_id`; it is a leftover from customer accounts and has no meaning for a walk-up guest.
+- `total_amount` is **still required** from the client; it is never recomputed.
 - `prod_ids` is a **multiset**; duplicates are counted by `Counter` and become `cart_quan`.
 - `reference_no` is required when `ord_pay_meth == "GCash"`.
 - `ord_f_type` must be `Delivery` or `Pick_Up`.
@@ -397,43 +352,47 @@ No request body.
 4. If GCash, insert `gcash_payments(ord_id, reference_no, amount)`.
 
 **Defects**
-- No auth; caller chooses `cust_id`.
+- Guest flow still demands a `cust_id`, contradicting the kiosk pivot.
+- ⚠️ **Insert fails in practice:** `orders.cust_id` has a foreign key to `customers`, which was deleted. Until the FK/column is dropped, every order insert fails.
 - Caller chooses `total_amount`; never recomputed from products.
 - Not transactional: failures after step 1 leave orphan rows.
 - Only the root `fulfillment` row is created; no `delivery`/`pick_up` details.
 - No stock check or deduction; no BOM validation.
-- `total_amount` is not a column in the current DDL.
 - Status is not accepted in the request; always defaults to `Pending`.
 
 ---
 
 ### `GET /api/orders`
 
-**Auth:** none (⚠️). Returns **all** orders, no pagination. Response `list[Order]`.
+**Auth:** Admin (new since the pivot). Returns **all** orders, no pagination. Response `list[Order]`.
 
-⚠️ Selects `total_amount`, which is absent from the DDL → request fails.
+`total_amount` **does** exist in `07_orders.sql:18`, so the select is valid. The response still includes the legacy `cust_id`.
 
 ### `GET /api/orders/{order_id}`
 
 **Auth:** none (⚠️). `200 Order` / `404`.
 
+This is the guest lookup route, but it takes a **sequential integer** and performs no order-code/contact check. Anyone can enumerate `/api/orders/1`, `/2`, `/3`.
+
 ### `GET /api/orders/customer/{customer_id}`
 
-**Auth:** intended ownership. **Currently crashes at import** because `dependencies=Depends(verify_ownership)` is not a list.
+**Auth:** legacy `verify_ownership` (obsolete). **Should be deleted with the kiosk cleanup.**
 
-Even if wrapped in a list, `verify_ownership` expects an `order_id` parameter, not `customer_id`. FastAPI would treat `order_id` as a required **query** parameter and compare that single order's owner to the JWT. Semantically wrong.
+- `verify_ownership` expects an `order_id` parameter that this route does not provide, so FastAPI would require `order_id` as a **query** parameter and compare that single order's owner to the JWT.
+- Even with the parameter supplied, the check is `orders.cust_id == JWT.sub`; guest orders have no customer JWT, so it always returns 403.
+- `repo.get_orders_by_customer(customer_id)` still queries `orders` by `cust_id` and joins `customers!inner`, which no longer exists.
 
-**Intended response:** `list[Order]` for the customer.
+**Intended response:** `list[Order]` for the customer. In the kiosk model this route has no meaning.
 
 ### `PUT /api/orders/{order_id}`
 
-**Auth:** intended ownership. Same broken dependency syntax.
+**Auth:** legacy `verify_ownership` (obsolete). The check always fails for guests and admins, so the route is effectively unusable.
 
 Body `OrderUpdate` allows changing `cust_id`, `total_amount`, `payment_method`, and `order_status`. No transition rules, no audit trail.
 
 ### `GET /api/orders/{order_id}/bill`
 
-**Auth:** intended ownership. Same broken dependency syntax.
+**Auth:** legacy `verify_ownership` (obsolete). Same always-403 problem.
 
 **Behavior:** loads the order, loads cart rows, loads each product, computes line subtotals and grand total.
 
@@ -454,7 +413,7 @@ Body `OrderUpdate` allows changing `cust_id`, `total_amount`, `payment_method`, 
 
 ### `DELETE /api/orders/{order_id}`
 
-**Auth:** intended ownership. Same broken dependency syntax. Deletes only the `orders` row; dependent `cart`/`gcash_payments`/`fulfillment` rows are not handled (GCash cascades; cart and fulfillment restrict).
+**Auth:** legacy `verify_ownership` (obsolete). Same always-403 problem. Deletes only the `orders` row; dependent `cart`/`gcash_payments`/`fulfillment` rows are not handled (GCash cascades; cart and fulfillment restrict).
 
 ### `GET /api/orders/admin/details`
 
@@ -467,11 +426,11 @@ Body `OrderUpdate` allows changing `cust_id`, `total_amount`, `payment_method`, 
 | `page` | `int` | `1` | `ge=1` |
 | `page_size` | `int` | `20` | `1..100` |
 
-**Behavior:** one PostgREST query joining `orders → customers!inner → cart → products`, ordered by `ord_time desc`, ranged. `OrderService._format_orders_dto` converts rows into `OrderResponse` dicts.
+**Behavior:** one PostgREST query joining `orders → customers!inner → cart → products`, ordered by `ord_time desc`, ranged. `OrderService._format_orders_dto` converts rows into `OrderResponse` dicts, including a `customer` block read from the join.
 
 **200** → `list[OrderResponse]`.
 
-⚠️ Selects `orders.total_amount` → fails on current DDL.
+⚠️ **Fails:** `customers` no longer exists, so `customers!inner` cannot resolve. The DTO formatter still expects a `customers` object. This must be replaced with guest/delivery fields ([P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete)). `total_amount` itself is present in the DDL.
 
 ---
 
@@ -802,7 +761,7 @@ Empty `ingredients` → `400 "Ingredients collection cannot be empty."`. Inserts
 }
 ```
 
-`422` for an invalid date. ⚠️ Fails if `orders.total_amount` is missing.
+`422` for an invalid date. `orders.total_amount` exists, so the query's column reference is valid; the route is still public and exposes revenue.
 
 ---
 
@@ -810,13 +769,14 @@ Empty `ingredients` → `400 "Ingredients collection cannot be empty."`. Inserts
 
 | Route | Why |
 |---|---|
-| `GET /api/auth/me` | Imports `get_current_user` from wrong module → app import fails |
-| `POST /api/admin/invite-staff` | Imports `require_admin` from wrong module; uppercase `"STAFF"` table |
-| `GET/PUT/DELETE /api/customers*` | Import failure in router (app-wide) |
-| `PUT/DELETE/GET customer/bill /api/orders*` | `dependencies=Depends(...)` not a list → TypeError at startup |
-| `GET /api/orders`, `/api/orders/{id}`, `/api/orders/admin/details` | Select missing `total_amount` column |
-| `POST /api/orders` | Inserts missing `total_amount`; non-transactional |
-| `POST /api/products` | Missing `prod_id` generation |
+| `ALL` | `ModuleNotFoundError: app.repository.customer_repo` from `repository/__init__.py:4` → app does not import |
+| `/api/auth/*` | 0 active routes; whole module commented out, so `main.py` cannot import `router` |
+| `POST /api/admin/invite-staff` | Uppercase `"STAFF"` table in PostgREST insert |
+| `GET /api/orders/customer/{customer_id}` | Legacy `verify_ownership` requires a nonexistent `order_id` and a customer JWT; repo joins deleted `customers` |
+| `PUT`/`DELETE`/`GET .../bill` `/api/orders/{id}` | Legacy `verify_ownership` can never pass for guests or admins |
+| `GET /api/orders/admin/details` | Joins deleted `customers!inner`; formatter still reads a `customer` block |
+| `POST /api/orders` | Requires `cust_id`; FK to deleted `customers` makes the insert fail; non-transactional |
+| `POST /api/products` | Missing `prod_id` generation (`int primary key`, no default/identity) |
 | `DELETE /api/cart/...` | Wrong column names (`order_id`/`product_id`, uppercase) |
 | `POST /api/delivery` | Missing `fulfillment_id` in create model |
 | `POST /api/pickup` | Missing `fulfillment_id` in create model |
@@ -827,16 +787,17 @@ Empty `ingredients` → `400 "Ingredients collection cannot be empty."`. Inserts
 
 ## 15. Suggested API contract fixes
 
-1. **Router-level auth** on everything except `GET /`, `GET /products*`, and `POST /auth/me` (which validates internally).
-2. **Derive identity** from `sub`; remove `cust_id` from `CreateOrderRequest`.
-3. **Compute totals** from `cart` + `products`; remove `total_amount` from the request.
-4. **Rename legacy fields** `ord_pay_meth` → `payment_method`, `ord_f_type` → `fulfillment_type`.
-5. **Return consistent errors** (`{"detail": ...}`) and map DB constraint violations to `409`.
-6. **Paginate** list endpoints (`limit`/`offset`, default 20, max 100).
-7. **Add `fulfillment_id`** to delivery/pickup create models.
-8. **Fix ownership dependency** to take `customer_id` and compare to `sub` (or scope the query by `sub`).
-9. **Add a health endpoint** (`GET /health`) that checks config and DB connectivity.
-10. **Version the API** (`/api/v1`) before external consumers depend on it.
+1. **Finish the kiosk cleanup first:** remove `CustomerRepository` imports, replace `deps.py`'s star import, drop `cust_id` from DTOs/SQL, and replace the admin join with guest/delivery fields. (`customer_service.py` is already deleted.)
+2. **Router-level auth** on everything except `GET /`, product reads, guest order create, delivery/pickup creation, and order lookup by opaque code.
+3. **Remove identity from the guest body.** There is no `cust_id`; collect contact details on `delivery` / `pickup`.
+4. **Compute totals** from `cart` + `products`; remove `total_amount` from the request.
+5. **Rename legacy fields** `ord_pay_meth` → `payment_method`, `ord_f_type` → `fulfillment_type`.
+6. **Return consistent errors** (`{"detail": ...}`) and map DB constraint violations to `409`.
+7. **Paginate** list endpoints (`limit`/`offset`, default 20, max 100).
+8. **Add `fulfillment_id`** to delivery/pickup create models.
+9. **Replace ownership checks** with admin-only order mutations and an unguessable guest order code/token for lookup; delete `verify_ownership`.
+10. **Add a health endpoint** (`GET /health`) that checks config and DB connectivity.
+11. **Version the API** (`/api/v1`) before external consumers depend on it.
 
 ---
 

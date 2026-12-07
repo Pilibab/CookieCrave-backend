@@ -1,15 +1,17 @@
 # Models
 
-**Pydantic v2 models in `app/model/` and wire schemas in `app/schema/`.**
+**Pydantic v2 models in `app/dto/` and wire schemas in `app/schema/`.**
 
 There are two model namespaces:
 
 | Namespace | Purpose | Example |
 |---|---|---|
-| `app/model/` | Domain/table shapes used by repositories, services, and responses | `Order`, `ProductCreate` |
+| `app/dto/` | Domain/table shapes used by repositories, services, and responses | `Order`, `ProductCreate` |
 | `app/schema/` | Shapes specific to a request or a PostgREST join | `CreateOrderRequest`, `RawOrder` |
 
 All domain models set `model_config = ConfigDict(from_attributes=True)` (directly or by inheritance), which lets Pydantic read dicts/objects returned by Supabase.
+
+> **Kiosk pivot:** `app/dto/customer.py` was deleted. `Customer*` models no longer exist. The remaining customer-shaped types (`RawCustomer`, `CustomerTarget`, `OrderBase.cust_id`, `CreateOrderRequest.cust_id`) are legacy and slated for removal — see [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
 
 ---
 
@@ -17,7 +19,7 @@ All domain models set `model_config = ConfigDict(from_attributes=True)` (directl
 
 | Model file | DB table | Read model | Create model | Update model |
 |---|---|---|---|---|
-| `customer.py` | `customers` | `Customer` | `CustomerCreate` | `CustomerUpdate` |
+| ~~`customer.py`~~ | ~~`customers`~~ | ~~`Customer`~~ | ~~`CustomerCreate`~~ | ~~`CustomerUpdate`~~ |
 | `products.py` | `products` | `Product` | `ProductCreate` | `ProductUpdate` |
 | `inventory.py` | `inventory` | `Inventory` | `InventoryCreate` | `InventoryUpdate` |
 | `bom.py` | `bom` | `Bom` | `BomCreate`, `BomBulkCreate` | `BomUpdate` |
@@ -27,42 +29,32 @@ All domain models set `model_config = ConfigDict(from_attributes=True)` (directl
 | `gcash.py` | `gcash_payments` | `GCashPayment` | `GCashPaymentCreate` | `GCashPaymentUpdate` |
 | `rider.py` | `rider` | `Rider` | `RiderCreate` | `RiderUpdate` |
 | `staff.py` | `staff` | `Staff` | `StaffCreate` | `StaffUpdate` |
+| `enums.py` | *(Python only)* | `OrderStatus`, `PaymentMethod`, `order_status_transitions` | — | — |
 | `report.py` | *(aggregate)* | `WeeklySummary` | — | — |
 | `schema/orders.py` | *(wire)* | `OrderResponse`, `RawOrder` | `CreateOrderRequest` | — |
 
 ---
 
-## 2. Customer models — `app/model/customer.py`
+## 2. Customer models — removed
 
-### `CustomerBase`
+`app/dto/customer.py` was deleted with the kiosk pivot. There is no `CustomerBase`, `CustomerCreate`, `CustomerUpdate`, or `Customer` model anymore.
 
-| Field | Type | Required | Constraints |
-|---|---|---|---|
-| `cust_id` | `UUID` | ✅ | Primary key; must match Supabase Auth `sub` |
-| `cust_firstname` | `str` | ✅ | `max_length=85` |
-| `cust_lastname` | `str` | ✅ | `max_length=85` |
-| `cust_middlename` | `str \| None` | ❌ | default `None`, `max_length=85` |
-| `cust_email` | `EmailStr` | ✅ | Valid email |
-| `cust_social_provider` | `str \| None` | ❌ | pattern `^(google\|facebook)$` |
-| `cust_cont_no` | `str \| None` | ❌ | default `None`, `max_length=20` |
+What replaced them:
 
-### `CustomerCreate`
+| Old model/field | Kiosk replacement |
+|---|---|
+| `Customer.cust_id` | None — guests are anonymous |
+| `cust_firstname` / `cust_lastname` | `Delivery.contact_name` |
+| `cust_email` | Not collected |
+| `cust_cont_no` | `Delivery.contact_number` |
+| `cust_social_provider` | None |
+| `cust_cd` | Order timestamps (`ord_time`) |
 
-Inherits **all** of `CustomerBase`, including `cust_id`. The docstring says "ID doesn't exist yet", but the field is required. The database also has no default for `cust_id`, so the client must supply the Auth UUID.
-
-### `CustomerUpdate`
-
-All fields optional: `cust_firstname`, `cust_lastname`, `cust_middlename`, `cust_email`, `cust_social_provider`, `cust_cont_no`. No `cust_id`.
-
-### `Customer`
-
-Adds `cust_cd: datetime` (creation timestamp).
-
-**Drift:** Pydantic allows 85 characters for names; the database columns are `varchar(50)`.
+Residual customer-shaped types in other modules are documented in [§13](#13-wire-schemas--appschemaorderspy) and must be removed with the pending cleanup.
 
 ---
 
-## 3. Product models — `app/model/products.py`
+## 3. Product models — `app/dto/products.py`
 
 ### `ProductBase`
 
@@ -91,7 +83,7 @@ All fields optional with the same validation constraints.
 
 ---
 
-## 4. Inventory models — `app/model/inventory.py`
+## 4. Inventory models — `app/dto/inventory.py`
 
 ### `UnitType`
 
@@ -126,7 +118,7 @@ All fields optional with the same constraints.
 
 ---
 
-## 5. BOM models — `app/model/bom.py`
+## 5. BOM models — `app/dto/bom.py`
 
 ### `BomBase`
 
@@ -166,18 +158,16 @@ Inherits `BomBase`; retained for the generic `BaseRepository` signature.
 
 ---
 
-## 6. Order models — `app/model/order.py`
+## 6. Order models — `app/dto/order.py`
 
 ### `OrderBase`
 
 | Field | Type | Required | Constraints |
 |---|---|---|---|
-| `cust_id` | `UUID` | ✅ | Should come from JWT `sub`, currently from client |
-| `total_amount` | `float` | ✅ | `ge=0`; **no DB column** |
-| `payment_method` | `Literal["Cash", "GCash"]` | ❌ | default `"Cash"` |
-| `order_status` | `Literal[...]` | ❌ | default `"Pending"`; 7 accepted values |
-
-Accepted statuses: `Pending`, `Confirmed`, `Baking`, `Out for Delivery`, `For Pickup`, `Completed`, `Cancelled`.
+| `cust_id` | `UUID` | ✅ | **Legacy** customer account id; no guest equivalent |
+| `total_amount` | `float` | ✅ | `ge=0`; column exists in `07_orders.sql` |
+| `payment_method` | `PaymentMethod` (`Literal["Cash", "GCash"]`) | ❌ | default `"Cash"` |
+| `order_status` | `OrderStatus` | ❌ | default `OrderStatus.pending`; exactly the 5 DB values |
 
 ### `OrderCreate`
 
@@ -189,15 +179,16 @@ Adds `ord_id: int`, `ord_time: datetime`, `ord_fulfillment_time: datetime | None
 
 ### `OrderUpdate`
 
-All fields optional: `cust_id`, `total_amount`, `payment_method`, `order_status`.
+All fields optional: `cust_id`, `total_amount`, `payment_method`, `order_status`. `payment_method` is a separate `Literal["Cash", "GCash"]` here, while reads use the shared `PaymentMethod`. No status-transition validation is enforced on update.
 
-**Critical drift:**
-- `total_amount` does not exist in `07_orders.sql`.
-- `Confirmed`, `Baking`, and `For Pickup` are not in `order_status_enum`.
+**Kiosk drift:**
+- `cust_id` is still required even though guests have no account. The target removes it from `OrderBase`, `OrderCreate`, `OrderUpdate`, and the SQL table.
+- `total_amount` is still accepted from the client. The target computes it server-side.
+- The old seven-status behavior is gone from this model; `OrderStatus` matches the DB enum. A dead `order_status_transitions` `Literal` in `app/dto/enums.py` still lists `Confirmed`/`Baking`/`For Pickup`, but nothing imports it.
 
 ---
 
-## 7. Cart models — `app/model/cart.py`
+## 7. Cart models — `app/dto/cart.py`
 
 ### `CartBase`
 
@@ -221,7 +212,7 @@ No additional fields. The DB has no surrogate key, so `Cart` has no `cart_id`.
 
 ---
 
-## 8. Fulfillment models — `app/model/fullfillement.py`
+## 8. Fulfillment models — `app/dto/fullfillement.py`
 
 ### `FulfillmentBase`
 
@@ -265,7 +256,7 @@ No additional fields. The DB has no surrogate key, so `Cart` has no `cart_id`.
 
 ---
 
-## 9. GCash models — `app/model/gcash.py`
+## 9. GCash models — `app/dto/gcash.py`
 
 ### `GCashPaymentCreate`
 
@@ -290,7 +281,7 @@ Adds `paid_at: datetime`.
 
 ---
 
-## 10. Rider models — `app/model/rider.py`
+## 10. Rider models — `app/dto/rider.py`
 
 ### `RiderBase`
 
@@ -315,7 +306,7 @@ Adds `rider_id: str`.
 
 ---
 
-## 11. Staff models — `app/model/staff.py`
+## 11. Staff models — `app/dto/staff.py`
 
 ### `StaffBase`
 
@@ -341,9 +332,9 @@ Adds `staff_id: UUID`.
 
 ---
 
-## 12. Report models — `app/model/report.py`
+## 12. Report models — `app/dto/report.py` and `app/dto/enums.py`
 
-### `OrderStatus`
+### `OrderStatus` (in `app/dto/enums.py`)
 
 ```python
 class OrderStatus(str, Enum):
@@ -354,7 +345,9 @@ class OrderStatus(str, Enum):
     cancelled = "Cancelled"
 ```
 
-Matches the DB enum exactly.
+Matches the DB enum exactly. It also provides `next()`, `cancel()`, and `transition(target)` helpers. `app/dto/report.py` imports `OrderStatus` from `app.dto.enums`, and `ReportService` imports it (re-exported) from `app.dto.report`.
+
+> ⚠️ `app/dto/report.py:5` was historically `from dto.enums import OrderStatus` (missing `app.`). It now uses `from app.dto.enums import OrderStatus`.
 
 ### `WeeklySummary`
 
@@ -367,7 +360,7 @@ Matches the DB enum exactly.
 | `total_revenue` | `Decimal` | `0.00` |
 | `orders_by_status` | `dict[OrderStatus, int]` | required |
 
-**Note:** `ReportService` reads `order.total_amount`, which does not exist in the DB.
+**Note:** `ReportService` reads `order.total_amount`, which now exists in the DB. The report route is still unauthenticated.
 
 ---
 
@@ -379,10 +372,10 @@ This file documents the shape of the PostgREST join used by the admin dashboard,
 
 | Type | Fields |
 |---|---|
-| `RawCustomer` | `cust_id: str`, `cust_firstname: str`, `cust_lastname: str`, `cust_email: str` |
+| `RawCustomer` ⚠️ | `cust_id: str`, `cust_firstname: str`, `cust_lastname: str`, `cust_email: str` — **legacy**, mirrors the deleted `customers` join |
 | `RawProduct` | `prod_id: int`, `prod_name: str`, `prod_price_per_item: float` |
 | `RawCartItem` | `quantity: int`, `products: RawProduct` |
-| `RawOrder` | `ord_id`, `ord_time: str`, `total_amount: float`, `order_status: str`, `customers: RawCustomer`, `cart: list[RawCartItem]` |
+| `RawOrder` | `ord_id`, `ord_time: str`, `total_amount: float`, `order_status: str`, `customers: RawCustomer` ⚠️, `cart: list[RawCartItem]` |
 
 `prod_price_per_item` is an **alias** created in `OrderRepository.get_orders_with_details`:
 
@@ -392,26 +385,30 @@ prod_price_per_item:prod_price
 
 `quantity` is likewise aliased from `cart_quan`.
 
+> With `customers` deleted, `RawCustomer` and the `customers` key on `RawOrder` describe a join that no longer works. Replace them with delivery/pickup contact fields or drop them.
+
 ### Target API shapes (`TypedDict`)
 
 | Type | Fields |
 |---|---|
-| `CustomerTarget` | `cust_id`, `customer_name`, `email` |
+| `CustomerTarget` ⚠️ | `cust_id`, `customer_name`, `email` — **legacy**, no kiosk equivalent |
 | `CartItemTarget` | `prod_id`, `prod_name`, `quantity`, `prod_price_per_item`, `subtotal` |
-| `OrderResponse` | `ord_id`, `ord_time`, `total_amount`, `order_status`, `customer`, `cart_items` |
+| `OrderResponse` | `ord_id`, `ord_time`, `total_amount`, `order_status`, `customer` ⚠️, `cart_items` |
 
 ### `CreateOrderRequest`
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `cust_id` | `UUID` | ✅ | Should be derived from JWT |
-| `total_amount` | `Decimal` | ✅ | Should be computed server-side; no `ge=0` |
-| `ord_pay_meth` | `str` | ✅ | Legacy name; maps to `payment_method` |
+| `cust_id` | `UUID` | ✅ | **Legacy**; guest orders have no account |
+| `total_amount` | `float` | ✅ | Should be computed server-side; no `ge=0` |
+| `ord_pay_meth` | `PaymentMethod` | ✅ | Legacy name; maps to `payment_method` |
 | `ord_f_type` | `str` | ✅ | Legacy name; maps to `fulfillment_type` |
 | `prod_ids` | `list[int]` | ✅ | Duplicates become quantities via `Counter` |
 | `reference_no` | `str \| None` | ❌ | Required when `ord_pay_meth == "GCash"` |
 
 **Naming drift:** the request uses `ord_pay_meth` / `ord_f_type`, while the DB and `Order` model use `payment_method` / `fulfillment_type`. The service manually translates.
+
+**Kiosk drift:** `cust_id` has no meaningful guest value, yet it is required and flows into `OrderCreate` and the `orders.cust_id` FK. `total_amount` remains client-controlled.
 
 ---
 
@@ -435,7 +432,7 @@ prod_price_per_item:prod_price
 | `total` | `float` | Sum of line subtotals |
 | `items` | `list[BillItemDetail]` | Line items |
 
-These are declared in the service layer rather than `app/model`, which is inconsistent with the rest of the codebase.
+These are declared in the service layer rather than `app/dto`, which is inconsistent with the rest of the codebase.
 
 ---
 
@@ -453,15 +450,15 @@ These are declared in the service layer rather than `app/model`, which is incons
 
 | Model | Mismatch | Fix direction |
 |---|---|---|
-| `Customer*` | `max_length=85` vs DB `varchar(50)` | Lower to 50 |
+| ~~`Customer*`~~ | Deleted with the kiosk pivot | ✅ Resolved |
+| `OrderBase` / `OrderCreate` / `OrderUpdate` | `cust_id` required but guests have no account | Remove; replace with guest contact fields |
+| `CreateOrderRequest` | Requires `cust_id`; client supplies `total_amount` | Remove `cust_id`; compute totals server-side |
 | `ProductCreate` | Missing `prod_id` vs DB no default | Add identity to DB or field to model |
-| `OrderBase` | `total_amount` absent from DB | Add column or remove field |
-| `OrderBase` | 7 statuses vs DB 5 | Shrink model or expand enum |
 | `Rider*` | `rider_id: str` vs DB `int` | Pick one type |
 | `Cart*` | `cart_quan` allows ≤ 0 | Add `gt=0` |
 | `GCashPaymentCreate` | `amount` allows negative | Add `ge=0` |
 | `CreateOrderRequest` | Legacy field names | Rename to `payment_method` / `fulfillment_type` |
-| `CreateOrderRequest` | Client supplies `cust_id`/`total_amount` | Derive server-side |
+| `RawCustomer` / `CustomerTarget` / `OrderResponse.customer` | Customer join no longer exists | Remove or replace with delivery/pickup fields |
 | `StaffCreate` | Missing `staff_id` | Add identity/default or endpoint-specific model |
 
 ---

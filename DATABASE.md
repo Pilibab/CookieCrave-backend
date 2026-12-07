@@ -1,8 +1,8 @@
 # Database
 
-**PostgreSQL (Supabase) · 12 tables · 3 enums · SQL-first schema**
+**PostgreSQL (Supabase) · 11 tables · 3 enums · SQL-first schema**
 
-The authoritative DDL lives in [`app/db/`](app/db). This document explains the schema, relationships, constraints, and — importantly — where the database disagrees with the Python code.
+The authoritative DDL lives in [`app/db/`](app/db). The customer table was removed with the kiosk pivot; the DDL now starts at `01_staff.sql`. This document explains the schema, relationships, constraints, and — importantly — where the database disagrees with the Python code.
 
 > The database is **not** managed by an ORM or migration tool. `scripts/init_db.py` executes the numbered `.sql` files in lexical order. Treat the SQL as the source of truth, then fix the models to match it (or migrate both together).
 
@@ -17,17 +17,6 @@ erDiagram
         varchar staff_name
         varchar staff_email UK
         varchar role
-    }
-
-    CUSTOMERS {
-        uuid cust_id PK
-        varchar cust_firstname
-        varchar cust_lastname
-        varchar cust_middlename
-        varchar cust_email UK
-        varchar cust_social_provider
-        varchar cust_cont_no
-        timestamp cust_cd
     }
 
     PRODUCTS {
@@ -84,10 +73,11 @@ erDiagram
 
     ORDERS {
         serial ord_id PK
-        uuid cust_id FK
+        uuid cust_id "legacy, pending removal"
         int fulfillment_id FK
         timestamp ord_time
         timestamp ord_fulfillment_time
+        numeric total_amount
         payment_method_enum payment_method
         order_status_enum order_status
     }
@@ -105,7 +95,6 @@ erDiagram
         timestamptz paid_at
     }
 
-    CUSTOMERS ||--o{ ORDERS : places
     FULFILLMENT ||--o{ ORDERS : fulfills
     FULFILLMENT ||--o| DELIVERY : "delivery details"
     FULFILLMENT ||--o| PICK_UP : "pickup details"
@@ -117,9 +106,11 @@ erDiagram
     ORDERS ||--o| GCASH_PAYMENTS : "paid via"
 ```
 
+> `customers` has been deleted. `orders.cust_id` survives as a **legacy column and foreign key** pointing at the missing table; the ERD shows it only to document the debt. It must be dropped (or redefined) as part of [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
+>
 > `cart` has **no primary key**. Its logical key is `(ord_id, prod_id)`, but the database does not enforce it. Duplicate lines are possible.
 >
-> `staff` is standalone and is not linked to `customers`; both mirror Supabase Auth users in different capacities.
+> `staff` is standalone and not linked to any customer identity; it mirrors Supabase Auth users.
 
 ---
 
@@ -130,11 +121,11 @@ erDiagram
 | `unit_type` | `pcs`, `ml`, `g`, `kg` | `03_inventory.sql` | `inventory.inv_uom` |
 | `payment_method_enum` | `Cash`, `GCash` | `07_orders.sql` | `orders.payment_method` |
 | `order_status_enum` | `Pending`, `Preparing`, `Out for Delivery`, `Completed`, `Cancelled` | `07_orders.sql` | `orders.order_status` |
-| *(Python only)* `UnitType` | same as `unit_type` | `app/model/inventory.py` | Pydantic validation |
-| *(Python only)* `OrderStatus` | `Pending`, `Preparing`, `Out for Delivery`, `Completed`, `Cancelled` | `app/model/report.py` | Report aggregation |
-| *(Python only, drifted)* order status literal | adds `Confirmed`, `Baking`, `For Pickup` | `app/model/order.py` | Order create/update |
+| *(Python only)* `UnitType` | same as `unit_type` | `app/dto/inventory.py` | Pydantic validation |
+| *(Python only)* `OrderStatus` | same 5 values | `app/dto/enums.py` | Order DTOs, report aggregation |
+| *(Python only, dead)* `order_status_transitions` | adds `Confirmed`, `Baking`, `For Pickup` (7 total) | `app/dto/enums.py` | **Unused** |
 
-⚠️ `app/model/order.py` accepts statuses the database enum rejects: `Confirmed`, `Baking`, `For Pickup`. Sending one causes a Postgres enum error surfaced as a 500/400.
+`OrderStatus` now matches the database's five values exactly and carries the linear transition helpers (`next`, `cancel`, `transition`). The separate `order_status_transitions` `Literal` still lists the three obsolete statuses, but nothing imports it.
 
 ---
 
@@ -166,7 +157,11 @@ create table staff (
 
 ---
 
-### 3.2 `customers`
+### 3.2 `customers` — removed (kiosk pivot)
+
+`app/db/01_customers.sql` was **deleted**. The table no longer exists in the schema.
+
+The old definition was:
 
 ```sql
 create table customers (
@@ -181,21 +176,19 @@ create table customers (
 );
 ```
 
-| Column | Type | Null | Default | Notes |
-|---|---|---|---|---|
-| `cust_id` | `uuid` | no | — | Supabase Auth `sub` |
-| `cust_firstname` | `varchar(50)` | no | — | Pydantic allows 85 chars — drift |
-| `cust_lastname` | `varchar(50)` | no | — | Pydantic allows 85 chars — drift |
-| `cust_middlename` | `varchar(50)` | yes | — | Pydantic allows 85 chars — drift |
-| `cust_email` | `varchar(255)` | no | — | Unique; `EmailStr` validated |
-| `cust_social_provider` | `varchar(50)` | yes | — | Pydantic restricts to `google`/`facebook` |
-| `cust_cont_no` | `varchar(20)` | yes | — | `"Not Provided"` used as a fallback by `/auth/me` |
-| `cust_cd` | `timestamp` | yes | `current_timestamp` | Creation date |
+Replacement model:
 
-**Notes**
-- `cust_id` has no default; `CustomerCreate` inherits it and requires the client to send it.
-- No check constraint on `cust_social_provider`; validation exists only in Pydantic.
-- No index on `cust_email` beyond the unique constraint (which creates one).
+| Old customer concept | Kiosk replacement |
+|---|---|
+| `cust_id` (Auth `sub`) | No persistent guest id |
+| `cust_firstname` / `cust_lastname` | `delivery.contact_name` or pickup contact |
+| `cust_email` | Not collected |
+| `cust_cont_no` | `delivery.contact_number` |
+| Customer address | `delivery.address` / `delivery.floor_unit_num` |
+| Customer sign-in | None; guest orders anonymously |
+| Customer order history | Lookup by order code (not implemented yet) |
+
+**Dangling reference:** `orders.cust_id` and its `fk_customer_id` constraint still point at this missing table. On a fresh database, `07_orders.sql` fails because `customers` does not exist; on an existing database, order inserts fail for the same reason. See [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
 
 ---
 
@@ -305,7 +298,7 @@ create table rider (
 | `rider_contact_num` | `varchar(20)` | no | |
 
 **Notes**
-- `app/model/rider.py` types `rider_id` as `str`, while the DB and endpoints use `int`. Pydantic may coerce, but OpenAPI and clients disagree.
+- `app/dto/rider.py` types `rider_id` as `str`, while the DB and endpoints use `int`. Pydantic may coerce, but OpenAPI and clients disagree.
 - The `PATCH /riders/{id}/location` route calls `RiderRepository.update_location`, which is commented out, and there is no `current_location` column.
 
 ---
@@ -394,10 +387,11 @@ create type order_status_enum as enum (
 
 create table orders (
     ord_id serial primary key,
-    cust_id uuid not null,
+    cust_id uuid not null,              -- legacy, pending removal
     fulfillment_id int not null,
     ord_time timestamp default current_timestamp,
     ord_fulfillment_time timestamp,
+    total_amount decimal(10,2) not null check (total_amount >= 0),
     payment_method payment_method_enum not null default 'Cash',
     order_status order_status_enum not null default 'Pending',
     constraint fk_customer_id foreign key (cust_id) references customers(cust_id),
@@ -408,15 +402,15 @@ create table orders (
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
 | `ord_id` | `serial` | no | auto | |
-| `cust_id` | `uuid` | no | — | FK → `customers` |
+| `cust_id` | `uuid` | no | — | **Legacy:** FK → deleted `customers` table |
 | `fulfillment_id` | `int` | no | — | FK → `fulfillment` |
 | `ord_time` | `timestamp` | yes | `now()` | |
 | `ord_fulfillment_time` | `timestamp` | yes | — | Unused in code |
+| `total_amount` | `numeric(10,2)` | no | — | Present; `CHECK >= 0` |
 | `payment_method` | `payment_method_enum` | no | `Cash` | |
 | `order_status` | `order_status_enum` | no | `Pending` | |
-| **`total_amount`** | — | — | — | ⚠️ **Missing from DDL but required by code** |
 
-**Critical drift:** `OrderBase.total_amount`, `OrderRepository.get_orders_with_details`, `ReportService`, and the order response DTO all assume `orders.total_amount` exists. It does not. Any query selecting it fails with a PostgREST "column does not exist" error.
+**Kiosk debt:** `cust_id` is `NOT NULL` and references the deleted `customers` table. On a fresh database, `07_orders.sql` cannot even create this table; on an existing database, `POST /orders` fails because the FK target is gone. The target schema drops both the column and `fk_customer_id`, and stores guest contact details on `delivery` / `pick_up`.
 
 **Other notes**
 - No `updated_at`, no status history/audit table.
@@ -479,7 +473,6 @@ create table gcash_payments (
 
 | Parent | Child | Cardinality | Delete behavior |
 |---|---|---|---|
-| `customers` | `orders` | 1 → many | `NO ACTION` (restrict) |
 | `fulfillment` | `orders` | 1 → many | `NO ACTION` |
 | `fulfillment` | `delivery` | 1 → 0..1 | `NO ACTION` |
 | `fulfillment` | `pick_up` | 1 → 0..1 | `NO ACTION` |
@@ -489,8 +482,9 @@ create table gcash_payments (
 | `products` | `bom` | 1 → many | `NO ACTION` |
 | `inventory` | `bom` | 1 → many | `NO ACTION` |
 | `orders` | `gcash_payments` | 1 → 0..1 | `CASCADE` |
+| ~~`customers`~~ | ~~`orders`~~ | — | **Broken/dangling FK** |
 
-Because almost every FK is restrictive, `DELETE` endpoints for customers, products, riders, and orders can fail with FK violations once dependent rows exist.
+Because almost every FK is restrictive, `DELETE` endpoints for products, riders, and orders can fail with FK violations once dependent rows exist. The `customers → orders` relationship is no longer valid: the parent table is gone.
 
 ---
 
@@ -498,19 +492,22 @@ Because almost every FK is restrictive, `DELETE` endpoints for customers, produc
 
 | # | Drift | DB says | Code expects | Impact |
 |---|---|---|---|---|
-| D1 | Order total | no `total_amount` | `Order.total_amount`, repo select, report revenue | Order reads/reports fail; create may fail |
-| D2 | Order status values | 5 enum values | model allows 7 (`+Confirmed`, `+Baking`, `+For Pickup`) | Invalid status causes DB error |
+| D1 | Order total | `total_amount` **is present** | `Order.total_amount`, repo select, report revenue | ✅ Resolved — column exists |
+| D2 | Order status values | 5 enum values | `OrderStatus` matches 5; dead `order_status_transitions` Literal still lists 7 | No runtime effect while unused; delete the dead literal |
 | D3 | Product id generation | `int` PK, no default | `ProductCreate` has no `prod_id` | `POST /products` fails |
-| D4 | Customer id | `uuid` PK, no default | `CustomerCreate` requires `cust_id` | Client must supply auth UUID |
+| D4 | Customer id | Table deleted | `cust_id` still in orders/DTOs/repo | Kiosk cleanup pending [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) |
 | D5 | Staff id | `uuid` PK, no default | `StaffCreate` lacks `staff_id` | Generic create cannot insert staff |
 | D6 | Rider id type | `int` | `RiderCreate.rider_id: str` | Contract mismatch |
 | D7 | Cart key | no `cust_id` | `CartRepository(pk_field="cust_id")` | Base CRUD broken |
 | D8 | Cart column names | `ord_id`, `prod_id` | `check_item_in_cart` queries `order_id`, `product_id` | Always raises / returns wrong result |
-| D9 | Customer name widths | `varchar(50)` | Pydantic `max_length=85` | DB error on long names |
+| D9 | Customer name widths | Table deleted | Customer models deleted | ✅ Resolved |
 | D10 | Rider location | no `current_location` column | route + missing repo method | 500 / AttributeError |
 | D11 | Admin invite | table `staff` lowercase | `"STAFF"` + uppercase columns | Relation not found |
-| D12 | Sample data | new schema | old `ord_pay_meth`, `ord_f_type`, `invoices`, missing IDs | Seed script fails |
+| D12 | Sample data | new schema | old `customers`/`ord_pay_meth`/`ord_f_type`/`invoices` | Seed script fails |
 | D13 | Fulfillment details | `delivery`/`pick_up` require rows | order service creates only `fulfillment` | Incomplete delivery/pickup data |
+| D14 | Order customer FK | `customers` deleted | `orders.cust_id` FK + `NOT NULL` | `07_orders.sql` and order inserts fail |
+| D15 | Guest identity | no customer identity | `OrderBase.cust_id` required; `CreateOrderRequest.cust_id` required | Guest order cannot be modeled cleanly |
+| D16 | Admin order join | no `customers` table | `orders_repo` uses `customers!inner`; formatter reads a `customer` block | Admin dashboard query fails |
 
 ---
 
@@ -519,17 +516,10 @@ Because almost every FK is restrictive, `DELETE` endpoints for customers, produc
 > **Do not run blindly.** Review against your live Supabase schema, back up first, and apply in a migration file (e.g. `app/db/10_reconcile.sql`). These snippets align the database with the current Python code; the alternative is to change the Python code to match the database.
 
 ```sql
--- D1: add the missing order total
-alter table orders
-    add column if not exists total_amount numeric(10,2) not null default 0
-    check (total_amount >= 0);
+-- D1: already resolved — total_amount exists in 07_orders.sql
 
--- D2: align statuses (choose ONE strategy)
--- Strategy A: expand the enum to match the model
-alter type order_status_enum add value if not exists 'Confirmed';
-alter type order_status_enum add value if not exists 'Baking';
-alter type order_status_enum add value if not exists 'For Pickup';
--- Strategy B (preferred): shrink the model to the five DB statuses.
+-- D2: delete the dead seven-value Literal from app/dto/enums.py; the enum
+-- already matches the DB. No SQL change needed.
 
 -- D3: auto-generate product ids
 create sequence if not exists products_prod_id_seq;
@@ -537,9 +527,13 @@ alter table products alter column prod_id set default nextval('products_prod_id_
 alter sequence products_prod_id_seq owned by products.prod_id;
 select setval('products_prod_id_seq', coalesce((select max(prod_id) from products), 0) + 1, false);
 
--- D4/D5: generate UUIDs for customer/staff ids (only if clients should not supply them)
-alter table customers alter column cust_id set default gen_random_uuid();
-alter table staff     alter column staff_id set default gen_random_uuid();
+-- D4/D14/D15/D16: finish the kiosk pivot
+alter table orders drop constraint if exists fk_customer_id;
+alter table orders drop column if exists cust_id;
+-- If data must be preserved, backfill guest contact details into delivery/pick_up first.
+-- Do NOT add a gen_random_uuid() default: staff ids must mirror Supabase Auth user ids.
+-- Then remove cust_id from OrderBase/OrderCreate/OrderUpdate/CreateOrderRequest
+-- and replace the customers!inner join + customer DTO block with delivery/pickup fields.
 
 -- D7/D8: give cart a real key
 alter table cart add column if not exists cart_id bigserial primary key; -- or:
@@ -553,8 +547,7 @@ alter table rider add column if not exists current_location varchar(255);
 
 -- D13: create subtype rows as part of order creation (application or RPC change).
 
--- Helpful indexes
-create index if not exists idx_orders_cust_id on orders(cust_id);
+-- Helpful indexes (no cust_id index — the column is going away)
 create index if not exists idx_orders_status on orders(order_status);
 create index if not exists idx_orders_time on orders(ord_time desc);
 create index if not exists idx_cart_ord_id on cart(ord_id);
@@ -588,16 +581,19 @@ python -m scripts.init_db
 - The SQL files **do not enable RLS**. Tables created through raw SQL in Supabase start with RLS disabled unless you enable it.
 - The backend uses two clients:
   - anon key → subject to RLS (if enabled)
-  - service-role key → bypasses RLS (used by `/auth/me` and staff invites)
+  - service-role key → bypasses RLS (used by staff invites and, in the target design, guest order creation)
 - With RLS disabled, the anon key can read/write every table. This compounds the missing endpoint auth.
 - Recommended target:
-  1. Enable RLS on all tables.
+  1. Enable RLS on all **11** tables.
   2. Allow public `SELECT` only on `products` (and storage images).
-  3. Scope `customers`, `orders`, `cart`, `gcash_payments` to `auth.uid() = cust_id` / order ownership.
-  4. Restrict `staff`, `inventory`, `bom`, `rider`, `fulfillment`, `delivery`, `pick_up` to staff roles.
+  3. Keep `orders`, `cart`, and `gcash_payments` inaccessible to anon PostgREST; guest writes go through the backend service client.
+  4. Restrict `staff`, `inventory`, `bom`, `rider`, `fulfillment`, `delivery`, `pick_up` to staff roles, with a self-read policy on `staff` so `require_admin` works with the anon client.
   5. Keep service-role usage server-side only.
+  6. Do not recreate `customers` or any customer-scoped policy.
 
-See [AUTH.md](AUTH.md#7-database-rls) for policy sketches.
+There is no customer ownership model anymore: `auth.uid() = cust_id` policies are obsolete.
+
+See [AUTH.md §8](AUTH.md#8-database-rls) for policy sketches.
 
 ---
 

@@ -2,19 +2,21 @@
 
 **Current state: zero automated tests.** This document defines the first suite, the fixtures it needs, and the CI that should run it.
 
+> **Kiosk model:** guests order without an account or token. Staff/admin authenticate with Supabase JWTs. There is no `customers` table, no `Customer*` DTO, and no customer fixture. Guest identity is per order (`delivery` / `pick_up` contact details, plus a future order code).
+
 ---
 
 ## 1. Baseline (verified December 2026)
 
 | Check | Command | Result |
 |---|---|---|
-| Syntax | `python -m compileall -q app scripts` | ✅ Pass |
-| Import | `python -c "import app.main"` | ❌ `ImportError: require_admin` |
+| Syntax | `python -m compileall -q app scripts` | ✅ Pass (46 files) |
+| Import | `python -c "import app.main"` | ❌ `ModuleNotFoundError: app.repository.customer_repo` (`repository/__init__.py:4`) |
 | Boot | `uvicorn app.main:app` | ❌ Blocked by import |
 | Tests | `pytest` | ⚠️ No tests, no pytest config |
 | CI | `.github/workflows` | ❌ Absent |
 
-The first test must be an import smoke test; it will stay red until [P0-1](FIX_PLAN.md#p0-1--fix-auth-imports) and [P0-2](FIX_PLAN.md#p0-2--fix-dependency-list-syntax) are fixed.
+The first test must be an import smoke test; it will stay red until [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) is finished. After that import is removed, `app/main.py:7` still imports the deleted customer router. The old report-DTO import error (P0-5) is fixed.
 
 ---
 
@@ -93,10 +95,10 @@ For integration tests, wrap each test in a transaction and roll back, or truncat
 
 ```text
 tests/
-├── conftest.py                 # env, app, client, auth overrides, fakes
+├── conftest.py                 # env, app, client, staff/admin overrides, fakes
 ├── test_smoke.py               # import + root + openapi
-├── test_auth.py                # JWT, admin, ownership, guard matrix
-├── test_customers.py
+├── test_auth.py                # JWT, admin/staff guards, guard matrix
+├── test_guests.py              # guest order create/lookup/contact rules
 ├── test_products.py
 ├── test_orders.py
 ├── test_cart.py
@@ -114,6 +116,8 @@ tests/
     ├── test_repositories.py
     └── test_order_transaction.py
 ```
+
+There is deliberately **no `test_customers.py`**. Customer accounts were removed.
 
 ---
 
@@ -135,17 +139,15 @@ os.environ.setdefault("DATABASE_URL", "postgresql://test")
 os.environ.setdefault("DIRECT_URL", "postgresql://test")
 
 from app.main import app                       # noqa: E402
-from app.api.auth import get_current_user      # noqa: E402
+from app.api.auth import get_current_user, require_admin  # noqa: E402
 
-CUSTOMER_A = {
+STAFF = {
     "sub": str(uuid4()),
-    "email": "alice@example.com",
+    "email": "baker@example.com",
     "role": "authenticated",
-    "user_metadata": {"full_name": "Alice Guo"},
-    "app_metadata": {"provider": "google"},
+    "app_metadata": {"provider": "email"},
 }
-CUSTOMER_B = {**CUSTOMER_A, "sub": str(uuid4()), "email": "bob@example.com"}
-ADMIN = {**CUSTOMER_A, "sub": str(uuid4()), "email": "admin@example.com"}
+ADMIN = {**STAFF, "sub": str(uuid4()), "email": "admin@example.com"}
 
 
 @pytest.fixture
@@ -154,25 +156,22 @@ def client():
 
 
 @pytest.fixture
-def as_customer_a():
-    app.dependency_overrides[get_current_user] = lambda: CUSTOMER_A
-    yield CUSTOMER_A
-    app.dependency_overrides.clear()
-
-
-@pytest.fixture
-def as_customer_b():
-    app.dependency_overrides[get_current_user] = lambda: CUSTOMER_B
-    yield CUSTOMER_B
+def as_staff():
+    app.dependency_overrides[get_current_user] = lambda: STAFF
+    yield STAFF
     app.dependency_overrides.clear()
 
 
 @pytest.fixture
 def as_admin():
     app.dependency_overrides[get_current_user] = lambda: ADMIN
+    # `require_admin` also looks up the staff row; override it for pure route tests.
+    app.dependency_overrides[require_admin] = lambda: ADMIN
     yield ADMIN
     app.dependency_overrides.clear()
 ```
+
+Guest tests use the plain `client` fixture with **no** override: that is the point.
 
 > Auth overrides test authorization **logic**, not JWT verification. Add one real-token test against Supabase for the full path.
 
@@ -184,9 +183,9 @@ def as_admin():
 
 | Test | Request | Expected |
 |---|---|---|
-| App imports | `import app.main` | no exception |
+| App imports | `import app.main` | no exception (after P0-6) |
 | Root | `GET /` | 200, welcome message |
-| OpenAPI | `GET /openapi.json` | 200, 63 paths |
+| OpenAPI | `GET /openapi.json` | 200, 57 paths (56 after the legacy `/orders/customer/{id}` route is deleted) |
 | Docs | `GET /docs` | 200 |
 | Health (after adding) | `GET /health` | 200, `{status: "ok"}` |
 
@@ -196,33 +195,45 @@ For **every** route in `app.main.app.routes`:
 
 | Case | Expected |
 |---|---|
-| No token, public allowlist (`GET /`, `GET /products*`) | 200 |
-| No token, any other route | 401 |
-| Valid customer token, own resource | 200 |
-| Valid customer token, another customer's resource | 403 |
+| No token, guest allowlist (`GET /`, catalog reads, `POST /orders`, delivery/pickup creation) | 200/201 |
+| No token, any staff route | 401 |
+| Valid staff token (`manager`/`baker`), staff route | 200 |
+| Valid staff token, admin-only route | 403 |
 | Valid admin token, any resource | 200 |
 | Expired token | 401 |
 | Malformed token | 401 |
-| Missing `sub` | 401 |
+| Missing `email` | 401 |
 
 Allowlist (adjust as routes change):
 
 ```python
-PUBLIC = {("GET", "/"), ("GET", "/api/products"), ("GET", "/api/products/{product_id}")}
+PUBLIC = {
+    ("GET", "/"),
+    ("GET", "/api/products"),
+    ("GET", "/api/products/{product_id}"),
+    ("POST", "/api/orders"),
+    ("POST", "/api/delivery"),
+    ("POST", "/api/pickup"),
+    # order lookup by code, once added:
+    # ("GET", "/api/orders/{order_code}"),
+}
 ```
 
-### 6.3 Customers
+### 6.3 Guest ordering
 
 | Test | Expected |
 |---|---|
-| `POST /customers` as admin with valid body | 201 |
-| Duplicate email | 400/409 |
-| Duplicate phone | 400/409 |
-| `GET /customers` as customer | 403 |
-| `GET /customers/{id}` as owner | 200 |
-| `GET /customers/{id}` as another customer | 403 |
-| `PUT /customers/{id}` as another customer | 403 |
-| `DELETE /customers/{id}` as admin | 200 |
+| `POST /orders` with no token | 201 |
+| `POST /orders` with a valid guest contact payload | delivery/pickup row created |
+| `POST /orders` with `cust_id` in the body | ignored/rejected (after P0-6) |
+| `POST /orders` with `total_amount: 0.01` | server total wins |
+| `POST /orders` with an unavailable product | 409 |
+| `POST /orders` GCash without reference | 400, no rows |
+| `POST /orders` GCash insert failure | 400, **no rows** (transaction) |
+| `POST /orders` twice with the same idempotency key | one order |
+| `GET /orders/{id}` with a guessed sequential id | 404/403 (after P1-11) |
+| `GET /orders/lookup?code=…` with matching contact | 200, only that order |
+| `GET /orders/{id}` without the code | 404/403 |
 
 ### 6.4 Products
 
@@ -231,26 +242,22 @@ PUBLIC = {("GET", "/"), ("GET", "/api/products"), ("GET", "/api/products/{produc
 | `GET /products` public | 200 |
 | `GET /products?available_only=true` | only makeable products |
 | `GET /products?search=choc` | prefix matches |
-| `POST /products` as customer | 403 |
+| `POST /products` as staff | 403 (admin only) |
 | `POST /products` as admin | 201 with generated `prod_id` |
 | `PUT /products/{id}` partial | 200, untouched fields preserved |
 | `DELETE /products/{id}` with cart/BOM refs | 409 |
 
-### 6.5 Orders
+### 6.5 Orders (staff/admin)
 
 | Test | Expected |
 |---|---|
-| `POST /orders` no auth | 401 |
-| `POST /orders` with `cust_id` of another user | ignored/403 |
-| `POST /orders` with `total_amount: 0.01` | server total wins |
-| `POST /orders` with unavailable product | 409 |
-| `POST /orders` GCash without reference | 400, no rows |
-| `POST /orders` GCash insert failure | 400, **no rows** (transaction) |
-| `POST /orders` duplicate idempotency key | one order |
-| `GET /orders` as customer | only own orders |
-| `GET /orders/{id}` as owner | 200 |
-| `GET /orders/{id}` as another customer | 403 |
-| `GET /orders/{id}/bill` | correct line math |
+| `GET /orders` no token | 401 |
+| `GET /orders` as staff | 403 (admin only) |
+| `GET /orders` as admin | 200 |
+| `GET /orders/admin/details` as admin | 200, guest contact block (no `customer` block) |
+| `PUT /orders/{id}` as staff | 403 |
+| `PUT /orders/{id}` as admin | 200 |
+| `GET /orders/{id}/bill` as admin | correct line math |
 | `PATCH /orders/{id}/status` invalid transition | 409 |
 | `DELETE /orders/{id}` with cart | cascades or 409 (documented) |
 
@@ -258,12 +265,13 @@ PUBLIC = {("GET", "/"), ("GET", "/api/products"), ("GET", "/api/products/{produc
 
 | Test | Expected |
 |---|---|
-| `POST /cart` valid | 201 |
+| `POST /cart` as staff | 201 |
 | `POST /cart` quantity 0/negative | 422 |
 | Duplicate `(ord_id, prod_id)` | upsert or 409 |
 | `POST /cart/order/{id}/bulk` | all rows created in one call |
 | `DELETE /cart/order/{id}/product/{id}` | 200, row gone |
 | Delete missing line | 404 |
+| `POST /cart` with no token | 401 |
 
 ### 6.7 Inventory
 
@@ -275,6 +283,7 @@ PUBLIC = {("GET", "/"), ("GET", "/api/products"), ("GET", "/api/products/{produc
 | `POST /inventory/deduct-by-order/{id}` | deducts BOM × quantity |
 | Same call twice | deducts once (idempotent) |
 | Concurrent deductions | no lost update |
+| No token | 401 |
 
 ### 6.8 BOM
 
@@ -284,27 +293,30 @@ PUBLIC = {("GET", "/"), ("GET", "/api/products"), ("GET", "/api/products/{produc
 | Empty ingredients | 400 |
 | `GET /bom/product/{id}` | recipe |
 | Duplicate `(prod_id, inv_id)` | 409 |
+| No token | 401 |
 
 ### 6.9 Fulfillment / delivery / pickup
 
 | Test | Expected |
 |---|---|
-| Create fulfillment `Delivery` | 201 |
+| Create fulfillment `Delivery` as staff | 201 |
 | Create fulfillment `deliver` | 422 |
 | Create delivery with `fulfillment_id` | 201 |
 | Delivery type mismatch | 400 |
 | Create pickup | 201 |
-| `GET /delivery/rider/{id}` | assigned deliveries |
+| Guest delivery with contact name/number | 201, persisted |
+| `GET /delivery/rider/{id}` as staff | assigned deliveries |
 | Delete fulfillment with order | 409 |
 
 ### 6.10 Riders
 
 | Test | Expected |
 |---|---|
-| Create rider with numeric id | 201 |
+| Create rider with numeric id as staff | 201 |
 | Create rider with non-numeric id | 422 |
 | `PUT` partial update | 200 |
 | `PATCH /riders/{id}/location` | 200, persisted (or 404 if removed) |
+| No token | 401 |
 
 ### 6.11 Reports
 
@@ -314,7 +326,8 @@ PUBLIC = {("GET", "/"), ("GET", "/api/products"), ("GET", "/api/products/{produc
 | `week_start=2026-12-01` | exact week |
 | Order Sunday 18:00 | included |
 | Revenue only `Completed` | correct sum |
-| Customer token | 403 |
+| Staff token | 403 |
+| No token | 401 |
 | Invalid date | 422 |
 
 ### 6.12 Contract tests
@@ -323,10 +336,11 @@ PUBLIC = {("GET", "/"), ("GET", "/api/products"), ("GET", "/api/products/{produc
 |---|---|
 | OpenAPI order status enum == DB enum | parse `information_schema`/`pg_enum` vs `Order.model_json_schema()` |
 | Every model field exists in its table | compare `model_fields` to `information_schema.columns` |
+| No `cust_id` remains in order schemas or SQL | scan `app/` + `app/db/` |
 | Every route has an auth dependency or is allowlisted | iterate `app.routes` and inspect `dependant.dependencies` |
 | Frontend types match API | generate an OpenAPI client or compare shared fixtures |
 
-These tests would have caught P0-3, P2-1, and P1-1 automatically.
+These tests would have caught P0-3, P0-5, P0-6, P2-1, and P1-1 automatically.
 
 ---
 
@@ -335,16 +349,16 @@ These tests would have caught P0-3, P2-1, and P1-1 automatically.
 ### `OrderService.get_final_bill`
 
 ```python
-from decimal import Decimal
 from app.service.order_service import OrderService
-from app.model.order import Order
-from app.model.products import Product
-from app.model.cart import Cart
+from app.dto.order import Order
+from app.dto.products import Product
+from app.dto.cart import Cart
 
 class FakeOrderRepo:
     def get_by_id(self, order_id):
         return Order(
-            ord_id=1, cust_id="00000000-0000-0000-0000-000000000001",
+            ord_id=1,
+            cust_id="00000000-0000-0000-0000-000000000001",  # remove with P0-6
             total_amount=0, payment_method="Cash", order_status="Pending",
             ord_time="2026-12-03T10:00:00",
         )
@@ -367,6 +381,8 @@ def test_bill_math():
     assert bill.total == 90.0
     assert bill.items[0].subtotal == 90.0
 ```
+
+> `cust_id` is required by the current `Order` model; drop it from this fixture once P0-6 removes the field.
 
 ### `SupplyChainService.update_availability`
 
@@ -441,6 +457,8 @@ jobs:
         run: pytest -q --cov=app --cov-report=term-missing
 ```
 
+> The import step is expected to fail until P0-6 lands. That red check is the point: it prevents another stale customer import from shipping.
+
 > If `app/config.py` still requires a `.env` file, add a step that writes one before the import test. Prefer fixing config to accept env-only (see §3.1).
 
 For integration tests that need a real Supabase project, add a separate job with repository secrets and `pytest -m integration`.
@@ -455,13 +473,15 @@ Until automation exists, run this after every change:
 # 1. Boot
 uvicorn app.main:app --reload --port 8000
 
-# 2. Public
+# 2. Guest (no token)
 curl http://localhost:8000/
 curl http://localhost:8000/api/products
+# POST a guest order once the kiosk cleanup lands:
+# curl -X POST http://localhost:8000/api/orders -H "Content-Type: application/json" -d '{...}'
 
-# 3. Auth
-#    (obtain a token from the frontend or Supabase dashboard)
-curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/auth/me
+# 3. Staff auth
+#    (obtain a staff token from Supabase; /auth/me is currently absent)
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/orders/admin/details
 
 # 4. Guard checks (expect 401)
 curl http://localhost:8000/api/orders
@@ -480,10 +500,10 @@ curl -X POST http://localhost:8000/api/orders -d '{...missing reference...}'
 Checklist:
 
 - [ ] `/docs` loads and all routes are listed.
-- [ ] Public catalog works without a token.
-- [ ] Everything else returns 401 without a token.
-- [ ] `/auth/me` returns the correct role.
-- [ ] Create order → read order → bill → deduct stock → report.
+- [ ] Public catalog and guest order creation work without a token.
+- [ ] Every staff/admin route returns 401 without a token.
+- [ ] No customer endpoint or `cust_id` requirement exists.
+- [ ] Create guest order → read order → bill → deduct stock → report.
 - [ ] GCash failure leaves no orphan rows.
 - [ ] No secrets in logs or error responses.
 
@@ -493,14 +513,14 @@ Checklist:
 
 1. `test_app_imports` — `import app.main`.
 2. `test_root` — `GET /` returns 200.
-3. `test_openapi` — `/openapi.json` includes all 63 routes.
-4. `test_guard_matrix` — every non-public route returns 401 without a token.
-5. `test_auth_me_customer` — returns `role: "customer"`.
-6. `test_auth_me_admin` — returns `role: "admin"`.
-7. `test_order_total_is_server_side` — client total ignored.
-8. `test_order_creation_rolls_back` — failed GCash leaves no rows.
-9. `test_inventory_deduction_idempotent` — second call is a no-op.
-10. `test_contract_order_status_enum` — OpenAPI == DB enum.
+3. `test_openapi` — `/openapi.json` includes 57 paths (56 after the legacy route is removed).
+4. `test_guard_matrix` — every non-guest route returns 401 without a token.
+5. `test_guest_order_create` — `POST /api/orders` works with no token.
+6. `test_guest_order_has_no_cust_id` — request/schema and SQL have no `cust_id`.
+7. `test_admin_route_requires_admin` — staff token gets 403, admin gets 200.
+8. `test_order_total_is_server_side` — client total ignored.
+9. `test_order_creation_rolls_back` — failed GCash leaves no rows.
+10. `test_inventory_deduction_idempotent` — second call is a no-op.
 
 These ten cover the most expensive defects in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
@@ -526,6 +546,7 @@ Coverage is a floor, not a goal. The guard matrix and contract tests matter more
 - Pydantic's own validation behavior (test your constraints, not the library).
 - Exact error message strings unless clients depend on them.
 - Third-party GCash integration until it exists.
+- Removed customer endpoints or customer profile provisioning.
 
 ---
 

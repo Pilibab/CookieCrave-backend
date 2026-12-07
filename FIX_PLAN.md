@@ -1,36 +1,27 @@
 # Fix Plan
 
-**A phased, checkbox-driven path from "does not boot" to "deployable."**
+**A phased, checkbox-driven path from "does not boot" to "deployable kiosk backend."**
 
 Work top to bottom. Each phase has a clear exit criterion; do not start the next phase until the current one is verified. Issue IDs reference [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
+> **Kiosk context:** customer accounts are removed. Guests order without a login; only staff/admin authenticate. Anything still referencing a `customers` table, `Customer*` model, `CustomerRepository`, `/api/customers`, or `verify_ownership` is cleanup debt, not a feature to restore.
+
 ---
 
-## Phase 0 — Make it boot (½ day)
+## Phase 0 — Finish the kiosk pivot and boot (½–1 day)
 
-**Exit criterion:** `python -c "import app.main"` exits 0, `uvicorn app.main:app` starts, and `/docs` renders.
+**Exit criterion:** `python -c "import app.main"` exits 0, `uvicorn app.main:app` starts, `/docs` renders, and no `customer` / `cust_id` reference remains in executable code.
 
-### P0-1 — Fix auth imports
+### 0.1 P0-6 — Remove the dead customer imports and router
 
-- [ ] `app/api/endpoints/admin.py:4` → `from app.api.auth import require_admin`
-- [ ] `app/api/endpoints/customer.py:10` → `from app.api.auth import require_admin, get_current_user`
-- [ ] `app/api/endpoints/auth.py:7` → `from app.api.auth import get_current_user`
-- [ ] Confirm there is no circular import (`app.api.auth` imports `app.api.deps`; `deps` must not import `app.api.auth` at module top level)
-
-**Verify**
-
-```powershell
-.\.venv\Scripts\python.exe -c "import app.api.endpoints.admin, app.api.endpoints.customer, app.api.endpoints.auth; print('imports ok')"
-```
-
-### P0-2 — Fix dependency list syntax
-
-- [ ] `app/api/endpoints/orders.py:69` → `dependencies=[Depends(verify_ownership)]`
-- [ ] line 94 → same
-- [ ] line 124 → same
-- [ ] line 135 → same
-
-**Better (recommended in Phase 2):** remove these router-level dependencies entirely and inject `current_user` into each handler. `verify_ownership` needs `order_id`, which `GET /orders/customer/{customer_id}` does not have.
+- [ ] `app/repository/__init__.py:4` — delete `from .customer_repo import CustomerRepository`.
+- [ ] `app/repository/__init__.py:21` — remove `"CustomerRepository"` from `__all__`.
+- [ ] `app/main.py:7` — delete `from app.api.endpoints.customer import router as customer_router`.
+- [ ] `app/main.py:38` — delete `app.include_router(customer_router, prefix="/api")`.
+- [x] `app/api/deps.py` — `get_customer_repository` factory already removed.
+- [ ] `app/api/deps.py:8` — replace `from app.repository import *` with explicit imports.
+- [x] `app/service/customer_service.py` — already deleted.
+- [ ] `app/api/endpoints/auth.py` — the module is entirely commented out and defines no `router`. Either restore a minimal `router = APIRouter(prefix="/auth")` (with a staff-only `/auth/me`) or delete the `main.py:14` import and `main.py:49` `include_router`. Remove the commented customer handlers either way.
 
 **Verify**
 
@@ -38,84 +29,90 @@ Work top to bottom. Each phase has a clear exit criterion; do not start the next
 .\.venv\Scripts\python.exe -c "import app.main; print('app imports'); print(len(app.main.app.routes), 'routes')"
 ```
 
-### P0-3 — Resolve the `total_amount` schema drift
+Expected: app imports; 57 registered route objects before removing the obsolete per-customer order route, 56 after.
 
-- [ ] Decide the source of truth:
-  - **Option A (fastest):** add the column.
-    ```sql
-    alter table orders
-        add column if not exists total_amount numeric(10,2) not null default 0
-        check (total_amount >= 0);
-    ```
-  - **Option B (cleanest):** remove `total_amount` from `Order`, `OrderCreate`, `OrderUpdate`, `OrderRepository.get_orders_with_details`, `ReportService`, and compute every total from `cart × products`.
-- [ ] If Option A: backfill existing rows from cart totals.
-- [ ] If Option A: make order creation compute the value server-side (Phase 3).
+### 0.2 P0-6 — Remove `cust_id` from the order contract and query
 
-**Verify**
+- [ ] `app/dto/order.py:10,31` — remove `cust_id` from `OrderBase` and `OrderUpdate`.
+- [ ] `app/schema/orders.py` — remove `cust_id` from `CreateOrderRequest`, delete `RawCustomer` and `CustomerTarget`, and drop the `customers` key from `RawOrder`.
+- [ ] `app/repository/orders_repo.py:41–42` — replace `customers!inner (...)` with guest fulfillment fields (or remove the join).
+- [ ] `app/service/order_service.py` — stop passing `cust_id` into `OrderCreate`; `_format_orders_dto` must stop reading `row.get("customers")`.
+- [ ] `app/db/07_orders.sql:13,24–26` — drop `cust_id` and `fk_customer_id`.
+- [ ] `scripts/sample_data.sql:1–2,42–43` — remove the `customers` insert and `orders.cust_id` (see 1.6).
+- [ ] Do **not** add `gen_random_uuid()` as a fallback. `staff.staff_id` mirrors Supabase Auth `auth.users.id`; guests have no id at all.
 
-```sql
-select ord_id, total_amount from orders order by ord_id desc limit 5;
-```
+**Account for the guest's data instead:**
 
-```powershell
-curl http://localhost:8000/api/orders
-```
+- [ ] Delivery details go on `delivery`: `contact_name`, `contact_number`, `address`, `floor_unit_num`, `note`.
+- [ ] Pickup details go on `pick_up`; add/confirm contact fields if the kiosk needs them.
+- [ ] Order status lookup uses an order code/token, not an identity ([P1-11](KNOWN_ISSUES.md#p1-11--guest-order-lookup-has-no-secret-and-no-rate-limit)).
 
-### P0-4 — Confirm the app starts cleanly
+### 0.3 P0-6 — Remove the obsolete ownership guard and route
 
-- [ ] `python -m compileall -q app scripts`
-- [ ] `uvicorn app.main:app --reload --port 8000`
-- [ ] `GET /` → 200
-- [ ] `GET /docs` → 200
-- [ ] `GET /openapi.json` → 200
-- [ ] No traceback in the console
+- [ ] `app/api/auth.py` — delete `verify_ownership`; do not replace it with a `cust_id` comparison.
+- [ ] `app/api/endpoints/orders.py` — delete `GET /orders/customer/{customer_id}` and its `get_orders_by_customer` repository call.
+- [ ] `app/repository/orders_repo.py` — delete `get_orders_by_customer`.
+- [ ] `app/api/endpoints/orders.py` — remove `Depends(verify_ownership)` from `PUT`, `DELETE`, and `/bill`; make those admin-only in Phase 2.
+- [ ] Keep `GET /orders/{order_id}` public for now, but treat it as an open issue until it requires an order code.
+
+### 0.4 No-op items already closed
+
+- [x] P0-1 — auth imports corrected (`admin.py` / `auth.py` now import from `app.api.auth`).
+- [x] P0-2 — `dependencies=[Depends(...)]` now uses lists.
+- [x] P0-3 — `orders.total_amount` exists in `07_orders.sql:18`.
+- [x] P0-5 — `app/dto/report.py:5` now imports `from app.dto.enums import OrderStatus`.
 
 **Exit checklist**
 
-- [ ] All Phase 0 boxes checked.
-- [ ] A short screen recording or terminal log of `/docs` loading is attached to the PR.
+- [ ] `python -m compileall -q app scripts`
+- [ ] `import app.main` succeeds.
+- [ ] `uvicorn app.main:app --reload --port 8000` starts.
+- [ ] `GET /` → 200, `GET /docs` → 200, `GET /openapi.json` → 200.
+- [ ] `rg -n "Customer|customer|cust_id" app scripts` matches only comments/history you intend to keep.
+- [ ] A fresh `07_orders.sql` creates without a `customers` dependency.
 
 ---
 
 ## Phase 1 — Schema & model alignment (1–2 days)
 
-**Exit criterion:** every model validates against a row returned by the database; a create/read/update/delete cycle works for every resource.
+**Exit criterion:** every model validates against a row returned by the database; a create/read/update/delete cycle works for every resource; guest contact data has a home.
 
-### 1.1 Decide the canonical order statuses
+### 1.1 Order statuses
 
-- [ ] Pick **five** DB values (`Pending`, `Preparing`, `Out for Delivery`, `Completed`, `Cancelled`) and update `app/model/order.py`.
-  **or** migrate the enum to include `Confirmed`, `Baking`, `For Pickup`.
-- [ ] Update `app/model/report.py` and any frontend status maps.
+- [x] Keep the five DB values (`Pending`, `Preparing`, `Out for Delivery`, `Completed`, `Cancelled`) and the `OrderStatus` enum in `app/dto/enums.py`.
+- [ ] Delete the dead `order_status_transitions` `Literal` (still lists `Confirmed`, `Baking`, `For Pickup`; nothing imports it).
 - [ ] Document the transition rules (see [DATA_FLOWS.md §7](DATA_FLOWS.md#7-order-status-lifecycle)).
+- [ ] Keep `PaymentMethod = Literal["Cash", "GCash"]`.
 
-### 1.2 Fix primary keys and identity
+### 1.2 Primary keys and identity
 
 - [ ] `products.prod_id` → `generated always as identity` (or sequence default).
-- [ ] Decide whether `customers.cust_id` / `staff.staff_id` are client-supplied (Auth UUID) or generated. They should be the Auth UUID, so keep no default and require them.
+- [ ] Keep `staff.staff_id` client/Auth-supplied (no default) so it mirrors `auth.users.id`.
 - [ ] `cart`: add `cart_id bigserial primary key` **or** `primary key (ord_id, prod_id)`.
 - [ ] Add `check (cart_quan > 0)`.
 - [ ] Add unique `(bom.prod_id, bom.inv_id)` if one ingredient should appear once per product.
 - [ ] Add unique `gcash_payments.reference_no` if references must be globally unique.
+- [ ] Do not reintroduce a customer identity table.
 
-### 1.3 Fix column/model mismatches
+### 1.3 Column/model mismatches
 
-- [ ] `Customer*` name `max_length` 85 → 50.
 - [ ] `Rider*` `rider_id` `str` → `int` (or change the DB column to `text`; pick one).
 - [ ] `GCashPaymentCreate.amount` → `ge=0`, preferably `Decimal`.
 - [ ] `CartBase.cart_quan` → `gt=0`.
-- [ ] `OrderUpdate` remove `cust_id` (identity should not be mutable).
-- [ ] `DeliveryCreate` / `PickUpCreate` add `fulfillment_id: int`.
+- [ ] `DeliveryCreate` / `PickUpCreate` keep `fulfillment_id: int` (already added).
 - [ ] `CreateOrderRequest` rename `ord_pay_meth` → `payment_method`, `ord_f_type` → `fulfillment_type`.
+- [ ] `CreateOrderRequest` drops `cust_id` and `total_amount` (Phase 2 / P1-2).
 - [ ] `ProductCreate` add `prod_id` **or** rely on identity (preferred).
+- [ ] Confirm guest contact fields exist on `delivery` / `pick_up`.
 
-### 1.4 Add indexes and delete behavior
+### 1.4 Indexes and delete behavior
 
-- [ ] `idx_orders_cust_id`, `idx_orders_status`, `idx_orders_time`, `idx_cart_ord_id`, `idx_bom_inv_id`, `idx_delivery_rider_id`.
+- [ ] `idx_orders_status`, `idx_orders_time`, `idx_cart_ord_id`, `idx_bom_inv_id`, `idx_delivery_rider_id`.
+- [ ] Do **not** create `idx_orders_cust_id`; the column is being removed.
 - [ ] Decide `ON DELETE` for each FK:
   - `cart → orders`: `CASCADE`
   - `gcash_payments → orders`: already `CASCADE`
   - `delivery/pick_up → fulfillment`: `CASCADE`
-  - `orders → customers`: `RESTRICT` (keep history) or soft-delete
   - `cart/bom → products`: `RESTRICT`
   - `delivery → rider`: `SET NULL` (make `rider_id` nullable) or `RESTRICT`
 
@@ -132,16 +129,18 @@ curl http://localhost:8000/api/orders
 - [ ] `python -m scripts.add_sample_data` works after rewriting the seed (see 1.6).
 - [ ] `GET /api/orders` returns 200.
 - [ ] `POST /api/products` returns 201.
-- [ ] `POST /api/orders` returns 201.
+- [ ] `POST /api/orders` returns 201 with no `cust_id`.
+- [ ] A guest order carries contact details on `delivery` or `pick_up`.
 
 ### 1.6 Rewrite the seed file
 
 - [ ] `scripts/sample_data.sql`:
-  - supply `cust_id` UUIDs
+  - remove the `customers` insert entirely
+  - do not supply `cust_id`
   - insert `fulfillment` rows and reference `fulfillment_id`
-  - use `payment_method` (not `ord_pay_meth`)
+  - use `payment_method` (not `ord_pay_meth`) and `fulfillment_id` (not `ord_f_type`)
   - remove `invoices`
-  - create `delivery`/`pick_up` rows with `fulfillment_id`
+  - create `delivery`/`pick_up` rows with contact details
   - create `gcash_payments` for GCash orders
 - [ ] Make it idempotent (`on conflict do nothing`) or clearly destructive.
 
@@ -149,72 +148,70 @@ curl http://localhost:8000/api/orders
 
 ## Phase 2 — Security & authorization (2–3 days)
 
-**Exit criterion:** every non-public route returns 401 without a token, customer A cannot touch customer B's data, and RLS blocks direct anon access.
+**Exit criterion:** every staff route returns 401 without a token, guests can order and look up only their own order, and RLS blocks direct anon access.
 
 ### 2.1 Consolidate auth dependencies
 
-- [ ] Keep `get_current_user`, `require_admin`, `verify_ownership` in **one** module (`app/api/auth.py`).
+- [ ] Keep `get_current_user` and `require_admin` in **one** module (`app/api/auth.py`).
 - [ ] Add `require_staff` for `admin`/`manager`/`baker` where appropriate.
-- [ ] Make `require_admin` use the service-role client **or** add a staff read policy.
-- [ ] Return the actual staff role from `/auth/me` (not hard-coded `admin`).
+- [ ] Make `require_admin` use the service-role client **or** add a staff self-read policy.
+- [ ] Expose a staff-only `/auth/me` returning `{id, email, role, staff_id}`, or remove the router entirely.
+- [ ] Never resurrect `verify_ownership`.
 
 ### 2.2 Router-level guards
 
-Add `dependencies=[Depends(...)]` to every router:
+Add `dependencies=[Depends(...)]` to every staff router:
 
 | Router | Guard |
 |---|---|
 | `products` | Public for `GET`; `require_admin` for `POST/PUT/DELETE` (per-route) |
-| `orders` | `get_current_user`; admin bypass for admin routes |
-| `customers` | `get_current_user`; admin for list/delete |
-| `cart` | `get_current_user` |
+| `orders` | `require_admin` for list, admin details, update, delete, bill; guest create/lookup explicitly public |
+| `cart` | `require_staff` (guest carts are written by `POST /orders`) |
 | `inventory` | `require_staff` |
 | `bom` | `require_staff` |
-| `fulfillment` / `delivery` / `pickup` | `require_staff` (customer reads via order endpoints) |
+| `fulfillment` / `delivery` / `pickup` | `require_staff` for admin operations; guest creation goes through the order flow |
 | `riders` | `require_staff` |
 | `reports` | `require_admin` |
 | `admin` | `require_admin` |
-| `auth/me` | `get_current_user` (already) |
+| `auth` | `get_current_user` if `/auth/me` is restored |
 
-- [ ] Add a test that hits every route without a token and expects 401 (except the allowlist).
+- [ ] Add a test that hits every route without a token and expects 401 (except the guest allowlist).
 
-### 2.3 Fix customer/order ownership
+### 2.3 Guest order access
 
-- [ ] `POST /api/customers` → `require_admin` or remove (customers are created by `/auth/me`).
-- [ ] `GET/PUT/DELETE /api/customers/{id}` → require `id == sub` or admin.
-- [ ] Prefer `GET/PUT /api/customers/me` and drop the path id.
-- [ ] `GET /api/orders` → admin only, or scope to `sub`.
-- [ ] `GET /api/orders/{id}` → owner or admin.
-- [ ] Replace `GET /api/orders/customer/{id}` with `GET /api/orders/mine`.
-- [ ] `PUT/DELETE /api/orders/{id}` → owner or admin; restrict fields (no `cust_id`, no `total_amount`).
+- [ ] `POST /api/orders` stays public and ignores any client-supplied identity.
+- [ ] `GET /api/orders` and `/api/orders/admin/details` → `require_admin`.
+- [ ] `PUT/DELETE /api/orders/{id}` and `/bill` → `require_admin`; guests never mutate an order after creation.
+- [ ] `GET /api/orders/{id}` → require an order code/token (and optionally the contact number).
+- [ ] Delete `GET /api/orders/customer/{id}`; there is no customer scope.
 - [ ] Add a dedicated `PATCH /api/orders/{id}/status` with an allowed-transition table.
 
-### 2.4 Server-side identity & money
+### 2.4 Server-side money
 
-- [ ] Remove `cust_id` and `total_amount` from `CreateOrderRequest`.
-- [ ] Derive `cust_id` from `current_user["sub"]`.
+- [ ] Remove `total_amount` from `CreateOrderRequest`.
 - [ ] Fetch products for `prod_ids`; compute line totals and grand total server-side.
 - [ ] Reject unavailable products with `409`.
 - [ ] Never trust `reference_no` amount; set `gcash_payments.amount` from the computed total.
+- [ ] `OrderService.create_order` takes the `CreateOrderRequest` object (not a dict); keep that signature.
 
 ### 2.5 Admin invite
 
-- [ ] Fix imports.
-- [ ] Use lowercase `staff` and column names.
+- [ ] Use lowercase `staff` and column names in the PostgREST insert.
 - [ ] Assign the intended role (not always `manager`).
 - [ ] If the staff insert fails, delete the invited Auth user (compensating action).
 - [ ] Test invite → login → `/auth/me` → authorized route.
+- [ ] Confirm the endpoint is reachable after the Phase 0 import cleanup.
 
 ### 2.6 RLS
 
-- [ ] Enable RLS on all 12 tables.
-- [ ] Add policies per [AUTH.md §7](AUTH.md#7-database-rls).
+- [ ] Enable RLS on all **11** tables (no `customers`).
+- [ ] Add policies per [AUTH.md §8](AUTH.md#8-database-rls).
 - [ ] Test with the anon key from `psql`/PostgREST:
-  - [ ] `select * from customers` → denied/empty
   - [ ] `select * from orders` → denied/empty
   - [ ] `select * from products` → allowed
-- [ ] Test a customer JWT can read only its own rows.
+  - [ ] `select * from staff` → self row only
 - [ ] Confirm `require_admin` still works.
+- [ ] Do not write any `auth.uid() = cust_id` policy.
 
 ### 2.7 Cookie/logout
 
@@ -225,7 +222,8 @@ Add `dependencies=[Depends(...)]` to every router:
 **Exit checklist**
 
 - [ ] Anonymous matrix test passes.
-- [ ] Ownership tests pass.
+- [ ] Guests can create an order without a token.
+- [ ] A guessed sequential order id without the code is rejected.
 - [ ] Price-tampering test fails safely.
 - [ ] RLS test passes.
 - [ ] Admin invite works end to end.
@@ -239,7 +237,7 @@ Add `dependencies=[Depends(...)]` to every router:
 ### 3.1 Transactional order creation
 
 - [ ] Write `create_order_tx(...)` as a Postgres function/RPC.
-- [ ] Validate customer, fulfillment type, payment method, product ids.
+- [ ] Validate fulfillment type, payment method, product ids, and guest contact details.
 - [ ] Lock/read prices; compute total.
 - [ ] Check availability (BOM × quantity ≤ stock).
 - [ ] Insert `fulfillment`, `orders`, `cart`, optional `gcash_payments`, optional `delivery`/`pick_up`.
@@ -252,7 +250,8 @@ Add `dependencies=[Depends(...)]` to every router:
 
 - [ ] Force a GCash insert failure → no rows remain.
 - [ ] Submit twice with the same idempotency key → one order.
-- [ ] Submit `total_amount` in the body → ignored.
+- [ ] Submit `total_amount` in the body → ignored or rejected.
+- [ ] Submit `cust_id` in the body → ignored or rejected.
 
 ### 3.2 Idempotent inventory deduction
 
@@ -272,14 +271,15 @@ Add `dependencies=[Depends(...)]` to every router:
 
 ### 3.3 Delivery/pickup details
 
-- [ ] Add `fulfillment_id` to `DeliveryCreate`/`PickUpCreate`.
+- [ ] Keep `fulfillment_id` on `DeliveryCreate`/`PickUpCreate`.
 - [ ] Require it in the request or create the subtype inside `create_order_tx`.
 - [ ] Validate that the fulfillment type matches the subtype.
+- [ ] Validate guest contact fields (name, number, address/schedule).
 - [ ] Test create → read → update → delete.
 
 ### 3.4 Cart fixes
 
-- [ ] Fix `check_item_in_cart` columns.
+- [ ] Fix `check_item_in_cart` columns (`ord_id`, `prod_id`).
 - [ ] Fix the delete endpoint casing.
 - [ ] Bulk-insert cart lines.
 - [ ] Enforce `(ord_id, prod_id)` uniqueness or upsert quantities.
@@ -290,10 +290,11 @@ Add `dependencies=[Depends(...)]` to every router:
 - [ ] Either implement `update_location` + add `current_location` to `rider`, or delete the route.
 - [ ] Align `rider_id` type.
 
-### 3.6 Customer repository
+### 3.6 Customer leftovers
 
-- [ ] Add `return` to `get_by_email` and `get_by_phone`.
-- [ ] Add tests.
+- [x] ~~Add `return` to `CustomerRepository.get_by_email` / `get_by_phone`~~ — **obsolete**: the repository, DTOs, endpoint, and table were deleted. Tracked under [🪦 P2-2](KNOWN_ISSUES.md#-obsolete).
+- [x] Delete `app/service/customer_service.py` — already deleted.
+- [ ] Confirm no customer module, table, route, or DTO remains.
 
 ### 3.7 Reports
 
@@ -357,9 +358,9 @@ Add `dependencies=[Depends(...)]` to every router:
 ### 4.5 Naming & cleanup
 
 - [ ] Rename `fullfillment.py` / `fullfillement.py` → `fulfillment.py` (with import updates).
-- [ ] Rename `customer_service.SupplyChainService` → `CustomerService` or delete it.
+- [x] Delete `customer_service.py` (already deleted; do not rename/revive it).
 - [ ] Standardize CookieCrave vs CookieKrave.
-- [ ] Remove commented-out code and stale comments.
+- [ ] Remove commented-out code (including the dead `/auth` handler) and stale comments.
 - [ ] Update all docs after renames.
 
 ### 4.6 Deployment
@@ -378,18 +379,21 @@ Add `dependencies=[Depends(...)]` to every router:
 
 | PR | Scope | Depends on |
 |---|---|---|
-| 1 | P0-1 + P0-2 (imports + dependency lists) | — |
-| 2 | P0-3 + Phase 1 migration (`10_reconcile.sql`) | 1 |
-| 3 | Phase 1 model/seed fixes | 2 |
-| 4 | P1-1 + P2 auth router guards + ownership | 1 |
-| 5 | P1-2 server-side identity/total | 4 |
-| 6 | P0-4 transactional order RPC | 2, 5 |
-| 7 | P1-6 idempotent inventory + ledger | 6 |
-| 8 | P1-7/8/9/10 resource fixes | 2 |
-| 9 | P1-5 admin invite + RLS | 4 |
-| 10 | Reports, errors, health | 6 |
-| 11 | Tests + CI | all |
-| 12 | Docs, naming, cleanup | all |
+| 1 | P0-6 import cleanup (`repository/__init__.py`, `main.py`, `deps.py` star import, `auth.py`; `customer_service.py` already deleted) — app boots | — |
+| 2 | P0-6 data cleanup (`cust_id` out of DTOs/schema, `customers!inner` join, `07_orders.sql`, seed) | 1 |
+| 3 | Delete `verify_ownership` + legacy `/orders/customer/{id}`; admin-only mutations | 2 |
+| 4 | P1-1 router guards + staff-only `/auth` | 1 |
+| 5 | P1-11 guest order code/token lookup | 3 |
+| 6 | P1-2 server-side totals; remove client `total_amount` | 2 |
+| 7 | P0-4 transactional order RPC (`create_order_tx`) | 2, 6 |
+| 8 | P1-6 idempotent inventory + ledger | 7 |
+| 9 | P1-5 admin invite + P1-4 RLS | 4 |
+| 10 | P1-8/9/10 resource fixes (product create, cart delete, rider location) | 2 |
+| 11 | Reports, errors, health | 7 |
+| 12 | Tests + CI | all |
+| 13 | Docs, naming, cleanup | all |
+
+> PRs 1–2 are the kiosk pivot completion. Do not mix them with the transaction RPC.
 
 ---
 
@@ -425,8 +429,10 @@ The backend is "portfolio ready" when:
 
 - [ ] `import app.main` and `uvicorn` succeed with no warnings.
 - [ ] `/docs` lists all intended routes with accurate schemas.
+- [ ] No `Customer*` DTO, `CustomerRepository`, `/api/customers` route, or `cust_id` column exists.
 - [ ] Every non-public route returns 401 without a token.
-- [ ] Customer A cannot read/update/delete customer B or their orders.
+- [ ] A guest can place an order with no account and no token.
+- [ ] A guest can retrieve only their own order (code/token + optional contact check).
 - [ ] Order totals are computed server-side and cannot be tampered with.
 - [ ] Order creation is atomic (failure leaves no rows).
 - [ ] Inventory deduction is idempotent and cannot go negative.
@@ -442,7 +448,8 @@ The backend is "portfolio ready" when:
 ## Risk notes
 
 - **Database changes are the riskiest step.** Back up, stage first, and keep a rollback SQL file.
-- **Auth changes can lock out admins.** Test with a real Supabase user before deploying.
+- **Dropping `cust_id` loses historical order ownership.** Backfill guest contact details into `delivery` / `pick_up` before dropping if old orders must remain traceable.
+- **Auth changes can lock out admins.** Test with a real Supabase staff user before deploying.
 - **RLS can break the backend** if `require_admin` still uses the anon client. Switch clients first.
 - **Renaming routes breaks the frontend.** Add aliases or coordinate a release.
 - **Do not combine the transaction RPC with unrelated refactors.** Keep PRs small and reversible.

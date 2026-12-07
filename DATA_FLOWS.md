@@ -4,50 +4,51 @@
 
 ---
 
-## 1. First login & identity sync
+## 1. Staff sign-in (customer sync removed)
+
+Guests do **not** appear in this flow. They never sign in; ordering starts at [§3](#3-guest-order-placement-current). Only staff/admin authenticate.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant U as User
-    participant FE as Next.js
+    participant S as Staff member
+    participant FE as Staff dashboard
     participant SA as Supabase Auth
-    participant API as FastAPI /auth/me
+    participant API as FastAPI
     participant DB as PostgreSQL
 
-    U->>FE: Sign in with Google / email
+    S->>FE: Sign in with email / Google
     FE->>SA: OAuth / password grant
     SA-->>FE: access_token + refresh_token
     FE->>FE: store token (header and/or sb-access-token cookie)
-    FE->>API: GET /api/auth/me
+    FE->>API: API request with Bearer or cookie
     API->>API: verify JWT via JWKS
-    API->>DB: select staff where staff_id = sub (service role)
-    alt staff
-        API-->>FE: {user: {role: "admin"}}
-    else customer
-        API->>DB: select customers where cust_id = sub
-        alt new customer
-            API->>DB: insert customer from JWT metadata
-        end
-        API-->>FE: {user: {role: "customer"}}
+    API->>DB: select staff where staff_email = JWT.email
+    alt staff row found
+        API-->>FE: allowed (admin routes need role == "admin")
+    else no staff row
+        API-->>FE: 403 not registered as staff
     end
-    FE->>FE: route to customer UI or admin dashboard
 ```
 
-**Writes:** one `customers` row on first customer login. None for staff.
+**Current state**
+
+- `GET /api/auth/me` does **not exist**; the entire module — including `router = APIRouter(...)` — is commented out, so it exports no routes and `main.py:14` fails to import `router` after the customer import is removed.
+- `require_admin` looks up `staff` by **email**; it never provisions a customer row.
+- Customer sign-in, lazy customer creation, and the `customers` table are gone. Guest identity is per order.
 
 **Failure points**
 
 | Point | Result |
 |---|---|
 | JWT invalid/expired | 401; frontend should refresh and retry |
-| Missing `sub`/`email` | 401 |
-| DB error | 500; no partial customer row because insert is a single statement |
-| Duplicate email race | 500 (unique violation), not a friendly conflict |
-| Staff row exists with different `staff_id` | Treated as customer |
-| Staff row role `manager`/`baker` | Reported as `admin` by `/auth/me`, but blocked by `require_admin` |
+| Missing `email` | 401 |
+| Staff lookup DB error | 500 |
+| Staff row role `manager`/`baker` | Authenticated, but blocked by `require_admin` |
+| Staff email changed in Auth but not `staff` | 403 |
+| `/auth/me` called | 404 (route commented out) |
 
-**Target:** keep `/auth/me` as the single provisioning point, but return the actual role and use `staff_id` consistently for admin checks.
+**Target:** either expose a staff-only `/auth/me` returning `{id, email, role, staff_id}`, or remove the router entirely. No customer branch and no profile insert.
 
 ---
 
@@ -93,19 +94,19 @@ sequenceDiagram
 **Problems**
 - N+1 queries; a 50-product catalog with 5 ingredients each issues ~300 queries.
 - An ingredient missing from `inventory` is treated as sufficient.
-- Does not account for the quantity a customer intends to order.
+- Does not account for the quantity a guest intends to order.
 - No caching; every storefront load recomputes everything.
 
 **Target:** a database view or RPC that returns products with a computed `can_make` flag in one query, or a cached availability table updated on stock changes.
 
 ---
 
-## 3. Order placement (current)
+## 3. Guest order placement (current)
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant FE as Checkout
+    participant FE as Kiosk / guest browser
     participant API as POST /api/orders
     participant OS as OrderService
     participant FR as FulfillmentRepository
@@ -115,13 +116,14 @@ sequenceDiagram
     participant DB as PostgreSQL
 
     FE->>API: {cust_id, total_amount, ord_pay_meth, ord_f_type, prod_ids, reference_no}
+    Note over FE,API: No token. cust_id is a kiosk leftover, not an identity.
     API->>OS: create_order(payload)
     OS->>FR: insert fulfillment(type)
     FR->>DB: insert
     DB-->>FR: fulfillment_id
     OS->>OR: insert order(cust_id, total_amount, payment_method, fulfillment_id)
     OR->>DB: insert
-    alt insert fails (missing total_amount column)
+    alt insert fails (cust_id FK → deleted customers)
         DB-->>OS: error
         OS-->>API: {status: "Failed"}
         Note over DB: fulfillment row remains (orphan)
@@ -143,14 +145,14 @@ sequenceDiagram
 
 **Writes:** `fulfillment` → `orders` → `cart[]` → optional `gcash_payments`.
 
-**Trust boundary:** everything in the request is client-controlled. The server validates shapes, not truth.
+**Trust boundary:** everything in the request is client-controlled. The server validates shapes, not truth. `cust_id` and `total_amount` are both accepted from the client; the first has no guest meaning and the second can be tampered with.
 
 **Failure matrix**
 
 | Step fails | Rows left behind |
 |---|---|
 | Fulfillment insert | none |
-| Order insert | orphan `fulfillment` |
+| Order insert (customer FK missing) | orphan `fulfillment` |
 | Cart insert (one product) | orphan `fulfillment` + `orders`, partial cart |
 | GCash missing reference | orphan `fulfillment` + `orders` + full cart |
 | GCash insert | orphan `fulfillment` + `orders` + cart |
@@ -170,13 +172,14 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     autonumber
-    participant FE as Checkout
+    participant FE as Kiosk / guest
     participant API as POST /api/orders
     participant DB as PostgreSQL RPC
 
-    FE->>API: {fulfillment_type, items[], payment_method, reference_no}
-    API->>API: cust_id = jwt.sub
-    API->>DB: create_order_tx(cust_id, type, method, ref, items)
+    FE->>API: {fulfillment_type, items[], payment_method, reference_no, contact}
+    Note over API: no cust_id, no client total
+    API->>API: validate contact + item availability
+    API->>DB: create_order_tx(type, method, ref, items, contact)
     DB->>DB: lock product/inventory rows
     DB->>DB: verify availability + compute total
     DB->>DB: insert fulfillment + order + cart + payment + ledger
@@ -184,7 +187,7 @@ sequenceDiagram
         DB-->>API: exception → rollback all
     end
     DB-->>API: order
-    API-->>FE: 201 {order_id, total}
+    API-->>FE: 201 {order_id, order_code, total}
 ```
 
 ---
@@ -302,10 +305,10 @@ stateDiagram-v2
 
 **Current code**
 - `POST /orders` always creates `Pending`.
-- `PUT /orders/{id}` accepts any `OrderUpdate` value, including transitions the diagram forbids (e.g., `Completed → Pending`), and even `cust_id`/`total_amount` changes.
+- `PUT /orders/{id}` accepts any `OrderUpdate` value, including transitions the diagram forbids (e.g., `Completed → Pending`) and `cust_id`/`total_amount` changes. In practice the legacy `verify_ownership` guard always rejects guests and admins, so the route is unusable.
 - No endpoint records who changed the status or when.
 - No side effects on transition (no stock deduction, no `ord_fulfillment_time` set).
-- The model also accepts `Confirmed`, `Baking`, `For Pickup`, which the DB rejects.
+- `OrderStatus` matches the five DB values. A dead `order_status_transitions` Literal still lists `Confirmed`, `Baking`, and `For Pickup`, but nothing imports it.
 
 **Target:** a dedicated `PATCH /orders/{id}/status` endpoint with an allowed-transition table, role checks, and side effects (deduct stock on `Preparing`, set `ord_fulfillment_time` on `Completed`).
 
@@ -337,7 +340,7 @@ sequenceDiagram
 
 **Problems**
 - `lte(end)` uses midnight, excluding Sunday daytime.
-- Revenue uses `total_amount`, absent from the DDL.
+- `total_amount` exists, so revenue math works; the value is still client-supplied at order creation.
 - "Revenue" is based on order creation time, not completion time.
 - Loads all rows into Python; no SQL aggregation.
 - Public endpoint exposes financials.
@@ -346,24 +349,34 @@ sequenceDiagram
 
 ---
 
-## 9. Customer profile update
+## 9. Guest order lookup & access (target)
+
+There is no customer profile to update. The remaining question is how a guest retrieves **their own** order without an account.
 
 ```mermaid
 flowchart LR
-    A["PUT /api/customers/{id}"] --> B["get_current_user"]
-    B --> C{"any valid JWT"}
-    C -->|yes| D["CustomerUpdate"]
-    D --> E["repo.update(id, data)"]
-    E --> F["200 Customer"]
+    A["Guest enters order code<br/>or phone number"] --> B["GET /api/orders/lookup"]
+    B --> C{"code + contact match?"}
+    C -->|yes| D["200 summary<br/>status, items, total"]
+    C -->|no| E["404 / 403<br/>no enumeration"]
 ```
 
-**Problems**
-- No check that `{id}` equals `jwt.sub`.
-- Any authenticated user can update any customer.
-- `exclude_none=True` means fields cannot be cleared.
-- Email uniqueness race → 500.
+**Current reality**
 
-**Target:** ignore the path id for customers and use `/api/customers/me`, or compare `{id}` to `sub` (admins may bypass).
+- `GET /api/orders/{order_id}` is public and uses a sequential integer. Anyone can enumerate every order; there is no order code, contact check, or rate limit.
+- `GET /api/orders/customer/{customer_id}` and `verify_ownership` rely on the removed customer identity.
+- `GET /api/orders` (list) and `/orders/admin/details` are admin-only.
+
+**Problems**
+
+- Sequential `ord_id` is an identifier, not a secret.
+- Guest orders carry contact data on `delivery` / `pick_up`, but the lookup route does not check it.
+- No rate limiting on order lookup.
+- The old customer-scoped route (`/orders/customer/{id}`) must be removed; it cannot work without accounts.
+
+**Target:** add an opaque `order_code` (or signed lookup token) at creation and require it, optionally plus the contact number, for guest retrieval. Keep admin list/detail behind `require_admin`.
+
+---
 
 ---
 
@@ -379,10 +392,10 @@ flowchart TD
 ```
 
 **Problems**
-- Import error prevents startup.
 - Uppercase quoted table/columns do not match the lowercase schema.
 - Invited role `manager` is not accepted by `require_admin`.
 - If the insert fails after the invite, the Auth user exists without a staff row.
+- The endpoint is unreachable until the customer-repo import blocker is removed.
 
 **Target:** insert into `staff` with lowercase columns, assign the intended role, and wrap invite + insert in a compensating flow (delete the Auth user if the row insert fails).
 
@@ -396,10 +409,9 @@ flowchart TD
 | Deduct inventory | some ingredients deducted | ❌ |
 | Invite staff | Auth user without staff row | ❌ |
 | Delete order | payment cascades; cart/fulfillment remain | ❌ |
-| Delete customer | blocked by orders | — |
 | Delete product | blocked by cart/bom | — |
-| Update customer | none | — |
 | Create delivery/pickup | none (fails before insert) | — |
+| Guest order lookup | read-only | — |
 
 **Recommended invariant:** every multi-table operation is a single Postgres function/RPC. If it cannot be an RPC, add a compensating action and an idempotency key.
 
@@ -409,14 +421,16 @@ flowchart TD
 
 | Flow | Tables read | Tables written | Transactional? |
 |---|---|---|---|
-| Login sync | `staff`, `customers` | `customers` | Single insert |
+| Staff sign-in | `staff` | — | — |
 | Browse products | `products`, `bom`, `inventory` | — | — |
-| Create order | — | `fulfillment`, `orders`, `cart`, `gcash_payments` | ❌ |
+| Create guest order | — | `fulfillment`, `orders`, `cart`, `gcash_payments` | ❌ |
 | Final bill | `orders`, `cart`, `products` | — | — |
 | Deduct inventory | `cart`, `bom`, `inventory` | `inventory` | ❌ |
 | Weekly report | `orders` | — | — |
-| Customer update | `customers` | `customers` | Single update |
+| Guest order lookup (target) | `orders`, `delivery` / `pick_up` | — | — |
 | Staff invite | Supabase Auth | `staff` | ❌ |
+
+> Customer login sync and customer profile update are gone with the kiosk pivot. If a `customers` row is written anywhere, that is a bug.
 
 ---
 

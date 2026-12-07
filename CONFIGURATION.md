@@ -108,13 +108,14 @@ supabase_admin = create_client(SUPABASE_URL, SUPABASE_KEY_ADMIN)  # service role
 | Client | Used by | Security |
 |---|---|---|
 | `supabase` | All repositories created through `deps.py` and endpoint factories | Subject to RLS |
-| `supabase_admin` | `/auth/me` identity sync, staff invite | **Bypasses RLS**; server-only |
+| `supabase_admin` | Staff invite (`/admin/invite-staff`); intended for guest order creation if it must bypass RLS | **Bypasses RLS**; server-only |
 
 **Rules**
 
 - Never expose `SUPABASE_KEY_ADMIN` to the frontend or logs.
 - Prefer the anon client unless an operation genuinely needs elevated privileges.
-- `require_admin` currently uses the **anon** client to read `staff`; with RLS enabled it will fail. Either switch it to the admin client or add a staff read policy.
+- `require_admin` currently uses the **anon** client to read `staff`; with RLS enabled it will fail. Either switch it to the admin client or add a staff self-read policy.
+- Guests never authenticate, so they never receive a Supabase client of their own; guest writes go through the backend.
 
 ---
 
@@ -180,7 +181,7 @@ uvicorn app.main:app --reload --port 8000
 | Check | Command | Expected |
 |---|---|---|
 | Syntax | `python -m compileall -q app` | exit 0 |
-| Imports | `python -c "import app.main"` | currently ❌; see [FIX_PLAN](FIX_PLAN.md) |
+| Imports | `python -c "import app.main"` | currently ❌ on the deleted `customer_repo` import; see [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) |
 | Server | `uvicorn app.main:app --reload` | `Uvicorn running on http://127.0.0.1:8000` |
 | Docs | `GET /docs` | Swagger UI |
 | Root | `GET /` | welcome JSON |
@@ -209,7 +210,7 @@ python -m scripts.add_sample_data
 
 - Reads `DIRECT_URL`.
 - Executes `scripts/sample_data.sql`.
-- **Currently broken:** the SQL targets an older schema (`ord_pay_meth`, `ord_f_type`, `invoices`) and omits required primary keys (`customers.cust_id`, `orders` columns).
+- **Currently broken:** the SQL still targets the removed customer schema — it inserts into the deleted `customers` table and supplies `orders.cust_id` — and it also uses the old `ord_pay_meth` / `ord_f_type` columns plus a nonexistent `invoices` table. Rewrite it for the kiosk schema ([P2-4](KNOWN_ISSUES.md#p2-4--sample-data-targets-an-old-schema)).
 
 ### Recommended
 
@@ -241,7 +242,7 @@ or a tool like Alembic/dbmate. Keep `app/db/*.sql` as reference until migrated.
 | `postgrest` | response types (`APIResponse`, `CountMethod`) |
 | `PyJWT` | token decode |
 | `cryptography` | ES256 verification |
-| `nameparser` | `/auth/me` name splitting |
+| `nameparser` | commented-out `/auth/me` name splitting; likely removable |
 | `psycopg2` | init/seed scripts |
 | `python-dotenv` | `.env` parsing (via pydantic-settings) |
 | `typing_extensions` | `TypedDict` compatibility |
@@ -297,12 +298,10 @@ mypy
 |---|---|---|
 | `FileNotFoundError: .env file not found at expected path` | `.env` missing | Copy `.env.example` → `.env` at backend root |
 | `ValidationError` for `SUPABASE_KEY` / `SUPABASE_KEY_ADMIN` | Example uses `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` | Rename to the config names |
-| `ImportError: cannot import name 'require_admin' from 'app.api.deps'` | Auth imports moved | [P0-1](FIX_PLAN.md#p0-1--fix-auth-imports) |
-| `TypeError: 'Depends' object is not iterable` | `dependencies=Depends(...)` | [P0-2](FIX_PLAN.md#p0-2--fix-dependency-list-syntax) |
-| `column orders.total_amount does not exist` | Schema drift | [P0-3](FIX_PLAN.md#p0-3--resolve-the-total_amount-schema-drift) |
+| `ModuleNotFoundError: No module named 'app.repository.customer_repo'` | `repository/__init__.py` still imports the deleted customer repository | [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) |
+| `ModuleNotFoundError: No module named 'app.api.endpoints.customer'` | `main.py` still imports the deleted customer router | Remove the import + `include_router` |
 | `relation "STAFF" does not exist` | Uppercase quoted identifiers | Use lowercase `staff` |
 | `new row violates check constraint "chk_current_stock"` | Over-deduction | Add sufficiency check; don't allow negative |
-| `duplicate key value violates unique constraint "customers_cust_email_key"` | Race or duplicate signup | Return 409; pre-check is not enough |
 | `permission denied for table …` | RLS enabled without policy | Add policy or use service client |
 | `JWTError` / `Invalid token` | Wrong Supabase project or expired token | Check `SUPABASE_URL`, refresh token |
 | CORS error | Frontend origin not in `origins` | Add it in `main.py` |
@@ -313,10 +312,11 @@ mypy
 
 ## 11. Production checklist
 
-- [ ] Fix startup blockers; `import app.main` succeeds.
+- [ ] Fix startup blockers; `import app.main` succeeds and no customer import remains.
 - [ ] Replace `.env.example` with the real variable names.
 - [ ] Add the production frontend origin to CORS.
-- [ ] Enable RLS on every table and test with the anon key.
+- [ ] Enable RLS on all 11 tables (no `customers`) and test with the anon key.
+- [ ] Confirm guest order creation works without a token and cannot write arbitrary tables directly.
 - [ ] Move secrets to the hosting provider's secret manager; never ship `.env`.
 - [ ] Add `GET /health` (config + DB ping) and structured logs.
 - [ ] Use a process manager (systemd, Render, Fly, Railway, ECS) with multiple workers.
@@ -332,6 +332,7 @@ mypy
 ## 12. Security notes
 
 - `.env` is gitignored and untracked — good.
+- Only staff/admin have accounts; there is no customer credential store to breach.
 - The service-role key is loaded into every process that imports `supabase_client`; ensure logs and error responses never serialize config.
 - `OrderService` returns raw exception strings to clients; this can reveal table/column names.
 - CORS is not an authorization mechanism. Fix endpoint guards.

@@ -1,8 +1,10 @@
 # 🍪 CookieCrave Backend
 
-**A FastAPI + Supabase backend for a cookie bakery: catalog, cart, orders, payments, fulfillment, inventory, riders, and reporting.**
+**A FastAPI + Supabase backend for a cookie bakery: kiosk ordering, catalog, cart, payments, fulfillment, inventory, riders, and reporting.**
 
-> **Status: 🚧 mid-refactor — the app currently fails at import.** See [Known Issues](KNOWN_ISSUES.md) for the two P0 startup blockers and [Fix Plan](FIX_PLAN.md) for the ordered repair path. Everything in this documentation describes the code **as it exists today**, including the broken parts.
+> **Kiosk pivot (December 2026): customer accounts are being removed.** Ordering is guest/kiosk-style: no customer sign-in, no customer profile, no `customers` table. Only staff/admin authenticate. The `customer` endpoint, `Customer*` DTOs, and `CustomerRepository` have been **deleted**, but the removal is **incomplete** — dangling `cust_id` and `customers` references still break startup and the SQL schema. See [Known Issues](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) and [Fix Plan](FIX_PLAN.md#01-p0-6--remove-the-dead-customer-imports-and-router).
+
+> **Status: 🚧 mid-refactor — the app currently fails at import.** The deleted `CustomerRepository` is still imported by `app/repository/__init__.py`. See [Known Issues](KNOWN_ISSUES.md) for the open P0 blockers and [Fix Plan](FIX_PLAN.md) for the ordered repair path. Everything in this documentation describes the code **as it exists today**, including the broken parts.
 
 > **Fixing it?** Read in this order: **[KNOWN_ISSUES.md](KNOWN_ISSUES.md)** (what is broken and why) → **[FIX_PLAN.md](FIX_PLAN.md)** (phased checklist) → **[TESTING.md](TESTING.md)** (how to prove each fix). For a quick mental model, start with **[ARCHITECTURE.md](ARCHITECTURE.md)** and **[DATABASE.md](DATABASE.md)**.
 
@@ -10,12 +12,14 @@
 
 ## What this service does
 
-CookieCrave is a bakery order-management API. It supports two very different consumers:
+CookieCrave is a bakery order-management API. It serves one storefront flow and one operations audience:
 
 | Consumer | Needs |
 |---|---|
-| **Customers** | Browse products, place orders (delivery or pickup), pay by cash or GCash, track orders |
-| **Staff / admins** | Manage products, BOM recipes, inventory, riders, fulfillments, customers, and weekly reports |
+| **Guest / kiosk user** | Browse products, build an order (delivery or pickup), pay by cash or GCash, look up their own order. **No account, no sign-in.** |
+| **Staff / admins** | Authenticate with Supabase Auth. Manage products, BOM recipes, inventory, riders, fulfillments, and weekly reports. |
+
+> The customer-account side is gone. There is no `/api/customers`, no `Customer` model, and no customer repository. Guest contact details belong to the **order** (`delivery.contact_name` / `contact_number`), not to a persistent profile.
 
 The backend is a thin, layered Python service over **Supabase (PostgreSQL + Auth + Storage)**. It does not run its own database. Supabase is the system of record; FastAPI owns validation, orchestration, and business rules.
 
@@ -31,7 +35,7 @@ The backend is a thin, layered Python service over **Supabase (PostgreSQL + Auth
 | Database | PostgreSQL (Supabase) | Schema versioned in `app/db/*.sql` |
 | DB access | `supabase-py` / PostgREST | No ORM; repositories wrap the client |
 | Auth | Supabase Auth (JWT) | JWKS validation in `app/api/auth.py` |
-| Validation | Pydantic v2 + pydantic-settings | Models in `app/model`, wire schema in `app/schema` |
+| Validation | Pydantic v2 + pydantic-settings | Models in `app/dto`, wire schema in `app/schema` |
 | Migrations | Plain SQL + `psycopg2` script | `scripts/init_db.py` |
 | Password/secret handling | `SecretStr` | `app/config.py` |
 
@@ -42,15 +46,16 @@ The backend is a thin, layered Python service over **Supabase (PostgreSQL + Auth
 ```mermaid
 flowchart LR
     subgraph Client
-        FE["Next.js frontend<br/>localhost:3000"]
+        K["Kiosk / guest browser<br/>(no account)"]
+        FE["Staff dashboard<br/>localhost:3000"]
     end
 
     subgraph API["FastAPI · app/"]
         R["API routers<br/>app/api/endpoints"]
-        A["Auth dependencies<br/>app/api/auth.py"]
+        A["Staff auth<br/>app/api/auth.py"]
         S["Services<br/>app/service"]
         RP["Repositories<br/>app/repository"]
-        M["Pydantic models<br/>app/model · app/schema"]
+        M["Pydantic models<br/>app/dto · app/schema"]
     end
 
     subgraph Supabase
@@ -59,6 +64,7 @@ flowchart LR
         STORAGE["Storage<br/>product images"]
     end
 
+    K -->|"HTTPS · no token"| R
     FE -->|"HTTPS + Bearer / cookie"| R
     R --> A
     R --> S
@@ -130,7 +136,7 @@ uvicorn app.main:app --reload --port 8000
 - Swagger UI: <http://localhost:8000/docs>
 - ReDoc: <http://localhost:8000/redoc>
 
-> **Current reality:** step 6 fails with `ImportError: cannot import name 'require_admin' from 'app.api.deps'`. Fix [P0-1](FIX_PLAN.md#p0-1--fix-auth-imports) first.
+> **Current reality:** step 6 fails with `ModuleNotFoundError: No module named 'app.repository.customer_repo'` — `app/repository/__init__.py` still imports the deleted customer repository. After that, `main.py` imports the deleted customer router, then `main.py:14` imports a nonexistent `router` from the fully commented-out `auth.py`. Fix [P0-6](FIX_PLAN.md#01-p0-6--remove-the-dead-customer-imports-and-router) first.
 
 ### 7. Optional: load sample data
 
@@ -151,11 +157,11 @@ All documentation lives at the repository root, next to this README.
 | **[ARCHITECTURE.md](ARCHITECTURE.md)** | System context, layering, request lifecycle, module map, design decisions |
 | **[DATABASE.md](DATABASE.md)** | Every table, column, constraint, enum, relationship, ERD, and schema drift |
 | **[MODELS.md](MODELS.md)** | Every Pydantic model, field rules, and DB mapping |
-| **[API.md](API.md)** | Complete endpoint reference: 63 routes, auth status, payloads, quirks |
-| **[AUTH.md](AUTH.md)** | Supabase JWT flow, staff/admin checks, ownership, cookie handling |
-| **[SERVICES.md](SERVICES.md)** | Order, supply-chain, report, and customer service behavior |
+| **[API.md](API.md)** | Complete endpoint reference: 57 remaining routes, auth status, payloads, quirks |
+| **[AUTH.md](AUTH.md)** | Supabase JWT flow for staff/admin, guest-order access model, cookie handling |
+| **[SERVICES.md](SERVICES.md)** | Order, supply-chain, and report service behavior |
 | **[REPOSITORIES.md](REPOSITORIES.md)** | `BaseRepository` contract and every concrete repository |
-| **[DATA_FLOWS.md](DATA_FLOWS.md)** | End-to-end flows: login sync, order creation, stock deduction, reporting |
+| **[DATA_FLOWS.md](DATA_FLOWS.md)** | End-to-end flows: kiosk order, order creation, stock deduction, reporting |
 | **[CONFIGURATION.md](CONFIGURATION.md)** | Environment variables, CORS, dependency notes, scripts, troubleshooting |
 | **[KNOWN_ISSUES.md](KNOWN_ISSUES.md)** | Prioritized audit with file/line evidence and impact |
 | **[FIX_PLAN.md](FIX_PLAN.md)** | Phased, checkbox-driven repair plan with verification commands |
@@ -176,31 +182,30 @@ CookieCrave-backend/
 │   │   ├── deps.py                 # Supabase client + service/repo factories
 │   │   └── endpoints/              # One router per resource
 │   │       ├── admin.py            # POST /admin/invite-staff
-│   │       ├── auth.py             # GET /auth/me (lazy customer sync)
+│   │       ├── auth.py             # /auth router — all routes currently commented out
 │   │       ├── bom.py              # /bom
 │   │       ├── cart.py             # /cart
-│   │       ├── customer.py         # /customers
 │   │       ├── fullfillment.py     # /fulfillment, /delivery, /pickup
 │   │       ├── inventory.py        # /inventory
 │   │       ├── orders.py           # /orders
 │   │       ├── products.py         # /products
 │   │       ├── report.py           # /reports
 │   │       └── riders.py           # /riders
-│   ├── db/
-│   │   ├── 00_staff.sql … 09_gcash_payments.sql
+│   │       # ❌ customer.py deleted (kiosk pivot)
+│   ├── db/                         # 01_staff.sql … 09_gcash_payments.sql, 10_rpc.sql
 │   │   └── supabase_client.py      # anon + admin clients
-│   ├── model/                      # Pydantic domain models
-│   │   ├── bom.py, cart.py, customer.py, fullfillement.py,
+│   ├── dto/                        # Pydantic domain models
+│   │   ├── bom.py, cart.py, enums.py, fullfillement.py,
 │   │   ├── gcash.py, inventory.py, order.py, products.py,
 │   │   └── report.py, rider.py, staff.py
+│   │   # ❌ customer.py deleted (kiosk pivot)
 │   ├── repository/                 # Supabase data access
 │   │   ├── base_repo.py            # Generic CRUD
-│   │   └── *_repo.py
+│   │   └── *_repo.py               # ❌ customer_repo.py deleted
 │   ├── schema/
-│   │   └── orders.py               # Wire schemas + PostgREST join shapes
+│   │   └── orders.py               # Wire schemas + legacy PostgREST join shapes
 │   └── service/
 │       ├── order_service.py
-│       ├── customer_service.py
 │       ├── report_service.py
 │       └── supply_chain_service.py
 ├── scripts/
@@ -220,10 +225,9 @@ Base path: `/api` (except `GET /`).
 
 | Router | Routes | Auth today | Purpose |
 |---|---:|---|---|
-| `/auth` | 1 | JWT | Validate token, lazy-create customer, return role |
-| `/customers` | 5 | Mixed | CRUD customers |
+| `/auth` | 0 | — | Router still registered, but every route is commented out |
 | `/products` | 5 | Public reads, admin writes | Catalog + live availability |
-| `/orders` | 8 | Mostly **open / broken** | Create, list, update, bill, admin view |
+| `/orders` | 8 | Admin list/details; public get/create; legacy `verify_ownership` elsewhere | Create, list, update, bill, admin view |
 | `/cart` | 5 | **Open** | Order line items |
 | `/inventory` | 7 | **Open** | Stock, restock, order deduction |
 | `/bom` | 7 | **Open** | Recipes linking products to ingredients |
@@ -233,16 +237,16 @@ Base path: `/api` (except `GET /`).
 | `/riders` | 6 | **Open** | Rider CRUD (+ broken location route) |
 | `/reports` | 1 | **Open** | Weekly order/revenue summary |
 | `/admin` | 1 | Admin | Invite staff (currently broken table casing) |
+| ~~`/customers`~~ | ~~5~~ | — | **Removed with customer accounts (kiosk pivot)** |
 
 Full details, payloads, and per-route warnings: **[API.md](API.md)**.
 
 ---
 
-## Core data model (12 tables)
+## Core data model (11 tables, customer table removed)
 
 ```mermaid
 erDiagram
-    CUSTOMERS ||--o{ ORDERS : places
     FULFILLMENT ||--o{ ORDERS : fulfills
     FULFILLMENT ||--o| DELIVERY : "is a"
     FULFILLMENT ||--o| PICK_UP : "is a"
@@ -257,9 +261,15 @@ erDiagram
         varchar staff_email UK
         varchar role
     }
+    ORDERS {
+        serial ord_id PK
+        uuid cust_id "legacy, pending removal"
+        int fulfillment_id FK
+        numeric total_amount
+    }
 ```
 
-> `staff` is intentionally standalone; it mirrors Supabase Auth users who are employees.
+> `customers` has been deleted. `orders.cust_id` survives as a **legacy column and FK** pointing at the missing table; it must be dropped (or redefined) as part of the kiosk migration. See [DATABASE.md §3.2](DATABASE.md#32-customers--removed-kiosk-pivot) and [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
 
 Full DDL notes and drift: **[DATABASE.md](DATABASE.md)**.
 
@@ -295,10 +305,10 @@ Optional/consumed elsewhere: `NEXT_PUBLIC_*` values belong to the frontend. See 
 
 There are currently **zero automated tests**. `TESTING.md` defines the first smoke suite:
 
-- `POST /api/orders` happy path
+- Guest order create/lookup (no token)
 - `POST /api/inventory/deduct-by-order/{id}` idempotency
 - JWT guard coverage per router
-- Schema/contract checks for `total_amount` and status enums
+- Schema/contract checks for order fields and status enums
 
 See **[TESTING.md](TESTING.md)**.
 
@@ -308,13 +318,14 @@ See **[TESTING.md](TESTING.md)**.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `ImportError: cannot import name 'require_admin' from 'app.api.deps'` | Auth dependencies moved to `app.api.auth` but imports weren't updated | [P0-1](FIX_PLAN.md#p0-1--fix-auth-imports) |
-| `TypeError: 'Depends' object is not iterable` | `dependencies=Depends(...)` instead of `dependencies=[Depends(...)]` in `orders.py` | [P0-2](FIX_PLAN.md#p0-2--fix-dependency-list-syntax) |
+| `ModuleNotFoundError: No module named 'app.repository.customer_repo'` | `repository/__init__.py` still imports the deleted customer repository | [P0-6](FIX_PLAN.md#01-p0-6--remove-the-dead-customer-imports-and-router) |
+| `ModuleNotFoundError: No module named 'app.api.endpoints.customer'` | `main.py` still imports the deleted customer router | Remove the import + `include_router` |
+| `ImportError: cannot import name 'router' from 'app.api.endpoints.auth'` | `auth.py` is fully commented out and defines no `router` | Restore a minimal `router` or remove the import + `include_router` |
 | `FileNotFoundError: .env file not found` | `.env` missing at backend root | Copy `.env.example` → `.env` |
 | `ValidationError` for `SUPABASE_KEY` / `SUPABASE_KEY_ADMIN` | `.env.example` key names don't match config | Rename keys per [CONFIGURATION.md](CONFIGURATION.md#3-environment-variable-contract) |
-| `column orders.total_amount does not exist` | Model/repo expects a column absent from `07_orders.sql` | [P0-3](FIX_PLAN.md#p0-3--resolve-the-total_amount-schema-drift) |
 | Admin routes always 403 | `require_admin` reads `staff` with the anon client and/or role is `manager` | Use service client + allow intended roles |
 | GCash order leaves orphan rows | No transaction around fulfillment → order → cart → payment | [Phase 3.1](FIX_PLAN.md#31-transactional-order-creation) |
+| `relation "customers" does not exist` | `orders.cust_id` FK still references the deleted table | Drop/redefine the column; see [DATABASE.md §6](DATABASE.md#6-proposed-reconciliation-ddl) |
 
 ---
 
@@ -326,7 +337,8 @@ See **[TESTING.md](TESTING.md)**.
 | Imports (`import app.main`) | ❌ Fails |
 | App boots | ❌ No |
 | OpenAPI docs | ❌ Unreachable |
-| Auth coverage | 🔴 10 of 63 routes declare a guard (app does not boot) |
+| Auth coverage | 🔴 10 of 57 remaining routes declare a guard (app does not boot) |
+| Kiosk migration | 🟠 Customer code deleted; `cust_id`/`customers` references still break imports and SQL |
 | Schema ↔ model agreement | 🔴 Multiple drift points |
 | Automated tests | 🔴 None |
 | Layer separation | 🟢 Repo → service → endpoint is consistently used |

@@ -1,13 +1,14 @@
 # Services
 
-**Business logic lives in `app/service/`.** Four modules exist; only three are used.
+**Business logic lives in `app/service/`.** Three modules exist; the old customer service was deleted with the kiosk pivot.
 
 | Service | File | Used by | Purpose |
 |---|---|---|---|
 | `OrderService` | `order_service.py` | Orders endpoints, DI | Create orders, final bill, admin dashboard DTO |
 | `SupplyChainService` | `supply_chain_service.py` | Products + inventory endpoints | BOM availability, stock deduction |
 | `ReportService` | `report_service.py` | Reports endpoint | Weekly aggregation |
-| `SupplyChainService` ⚠️ | `customer_service.py` | **Unused** | Lazy-create social customer (misnamed class) |
+
+> `app/service/customer_service.py` has been **deleted**. No dead customer-account service remains.
 
 ---
 
@@ -29,9 +30,9 @@ OrderService(
 
 Built by `app/api/deps.py:get_order_service` with the shared anon Supabase client.
 
-### 1.1 `create_order(order_details: dict)`
+### 1.1 `create_order(order_details: CreateOrderRequest)`
 
-Accepts the raw `CreateOrderRequest.model_dump()`.
+Accepts the **Pydantic `CreateOrderRequest` object** directly (the endpoint passes `payload`; it is not dumped to a dict first).
 
 ```mermaid
 sequenceDiagram
@@ -68,9 +69,9 @@ sequenceDiagram
 
 | Key | Source | Trusted? |
 |---|---|---|
-| `cust_id` | request body | ❌ client-chosen |
+| `cust_id` | request body | ❌ legacy client-chosen customer id; no guest meaning |
 | `total_amount` | request body | ❌ client-chosen |
-| `ord_pay_meth` | request body | ✅ validated as string only |
+| `ord_pay_meth` | request body | ✅ typed as `PaymentMethod` (`Cash` / `GCash`) |
 | `ord_f_type` | request body | ✅ validated by `FulfillmentCreate` pattern |
 | `prod_ids` | request body | ⚠️ only counts duplicates; no existence/availability check |
 | `reference_no` | request body | ⚠️ required for GCash, not verified |
@@ -101,7 +102,7 @@ except Exception as e:
 
 | Failure point | Result |
 |---|---|
-| `total_amount` column missing | order insert fails → orphan fulfillment |
+| `orders.cust_id` FK points at deleted `customers` | order insert fails → orphan fulfillment |
 | `prod_id` FK invalid | cart insert fails → orphan order + fulfillment |
 | GCash without reference | error **after** order/cart inserts → orphan order |
 | GCash insert fails (duplicate `ord_id`, amount overflow) | orphan order + cart |
@@ -123,13 +124,14 @@ flowchart LR
 - Skips cart lines whose product no longer exists.
 - Uses **current** product prices, not a price snapshot at order time.
 - N+1 queries: one product lookup per cart line.
-- `total` is recomputed and may differ from `orders.total_amount` (which is client-supplied and currently not even stored).
+- `total` is recomputed and may differ from `orders.total_amount` (which is client-supplied and stored as provided).
 
 ### 1.3 `get_admin_dashboard_orders(page, page_size)`
 
 - Computes `offset = (page - 1) * page_size`.
 - Calls `OrderRepository.get_orders_with_details(limit, offset)` — one PostgREST query with nested `customers!inner`, `cart`, and `products`.
 - Passes rows through `_format_orders_dto`.
+- ⚠️ `customers!inner` targets a deleted table, so the query currently fails.
 
 ### 1.4 `_format_orders_dto(raw_rows)`
 
@@ -159,41 +161,43 @@ Validates raw rows with `TypeAdapter(list[RawOrder])`, then builds `OrderRespons
 ```
 
 **Notes**
+- The `customer` block is **legacy**: `customers` no longer exists, and the formatter still reads `row.get("customers")`.
 - `customer_name` is `firstname + lastname` with `strip()`.
 - Missing `customers`/`cart`/`products` are tolerated with `or {}` / `.get(..., [])`.
-- `RawOrder` requires `total_amount`; validation fails if the column is missing.
+- `RawOrder` requires `total_amount`; the column now exists in the DDL.
 - Returns plain dicts, not `OrderResponse` instances.
+- The kiosk replacement is to read delivery/pickup contact fields (or omit guest identity entirely).
 
 ### 1.5 `OrderService` issues
 
 | # | Issue | Impact |
 |---|---|---|
-| 1 | Client-controlled `cust_id` and `total_amount` | Identity spoofing, price manipulation |
+| 1 | Client-controlled `cust_id` and `total_amount` | Price manipulation; `cust_id` has no guest meaning |
 | 2 | No transaction | Orphaned rows |
 | 3 | Broad `except Exception` | Masks bugs; leaks DB errors |
 | 4 | No stock/BOM checks | Orders can be placed for unavailable products |
 | 5 | No fulfillment subtype row | Delivery/pickup data missing |
 | 6 | N+1 in bill | Slow for large carts |
 | 7 | No price snapshot | Historical bills change when prices change |
-| 8 | `total_amount` not in DB | Core flow fails |
+| 8 | `orders.cust_id` FK targets deleted `customers` | Core create flow fails |
 | 9 | No idempotency key | Double-submit creates duplicate orders |
 
 ### 1.6 Recommended target
 
+Guest orders have no authenticated identity. Compute everything from the cart and product table; accept contact details on the fulfillment subtype.
+
 ```python
-def create_order(self, current_user, payload):
-    cust_id = current_user["sub"]                 # never from body
+def create_order(self, payload):
     items = normalize(payload.prod_ids)
     products = self.prod_repo.get_many(items)     # one query
     total = sum(p.price * qty for p, qty in ...)  # server-side
     return self.rpc("create_order_tx", {...})     # single transaction
 ```
 
-Postgres RPC sketch:
+Postgres RPC sketch (no `p_cust_id` — the kiosk guest is anonymous):
 
 ```sql
 create or replace function create_order_tx(
-    p_cust_id uuid,
     p_fulfillment_type text,
     p_payment_method text,
     p_reference_no text,
@@ -319,7 +323,7 @@ return WeeklySummary(
 - Defaults to the current ISO week (Monday–Sunday).
 - Counts **all** orders created in the range, regardless of status.
 - Revenue only from `Completed`.
-- Uses `orders.total_amount`, which is missing from the DB.
+- Uses `orders.total_amount`, which **is present** in the DDL.
 
 **Issues**
 
@@ -328,7 +332,6 @@ return WeeklySummary(
 | `lte("ord_time", week_end.isoformat())` | Compares against `YYYY-MM-DD 00:00:00`; excludes Sunday daytime orders |
 | Date range on `ord_time` (creation) | "Weekly revenue" means orders *created* this week, not completed this week |
 | No timezone handling | `timestamp without time zone`; server timezone decides |
-| Missing `total_amount` | Endpoint fails |
 | Loads every order into Python | Fine at small scale; should aggregate in SQL |
 | No index on `ord_time` | Full scan as data grows |
 
@@ -347,28 +350,13 @@ Use a half-open range (`>= Monday 00:00`, `< next Monday 00:00`) and `timestampt
 
 ---
 
-## 4. `customer_service.py` (misnamed, unused)
+## 4. `customer_service.py` — deleted (kiosk pivot)
 
-**File:** `app/service/customer_service.py`
+**File:** `app/service/customer_service.py` *(deleted)*
 
-```python
-class SupplyChainService:                 # ⚠️ wrong name
-    def __init__(self, cust_repo: CustomerRepository):
-        self.cust_repo = cust_repo
+**Was:** a misnamed `SupplyChainService` that wrapped `CustomerRepository` and exposed `create_social_customer_if_absent`. It imported `CustomerRepository` and `CustomerCreate`, both deleted.
 
-    def create_social_customer_if_absent(self, cust_info, social_id):
-        if not self.cust_repo.is_user_registered(social_id):
-            return self.cust_repo.create(CustomerCreate(**cust_info))
-        return self.cust_repo.get_by_id(social_id)
-```
-
-**Status:** not imported anywhere. The same logic is implemented inline in `GET /api/auth/me` using `supabase_admin`.
-
-**Issues**
-- Class name collides with the real `SupplyChainService`.
-- `cust_info` must already include `cust_id`; the parameter `social_id` is only used for the existence check.
-- No error handling; a duplicate email raises.
-- Should be renamed `CustomerService`, moved into the `/auth/me` flow, and covered by tests — or deleted.
+**Status:** the file has been removed. Do not rename or revive it — the kiosk flow has no customer profile to create. The old inline `/auth/me` provisioning it duplicated is commented out as well.
 
 ---
 

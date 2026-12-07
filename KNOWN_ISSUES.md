@@ -4,19 +4,22 @@
 
 This is the current, backend-focused defect register. It supersedes the backend portions of [`CRITICAL_ISSUES.md`](CRITICAL_ISSUES.md) (which remains useful for the frontend review). Every item includes evidence and a concrete fix.
 
-Items that have been fixed are **not deleted** — they are moved to the [✅ Resolved](#-resolved) section at the bottom, with the evidence that closed them. Numbers are stable: a gap in the sequence (for example, no P1-7 in the open list) means that item is in the Resolved section.
+Items that have been fixed are **not deleted** — they are moved to the [✅ Resolved](#-resolved) section at the bottom, with the evidence that closed them. Customer-account issues invalidated by the kiosk pivot are moved to [🪦 Obsolete](#-obsolete). Numbers are stable: a gap in the sequence (for example, no P1-3 or P1-7 in the open list) means that item is in the Obsolete or Resolved section.
 
 **Verification performed while writing these docs:**
 
 ```text
 python -m compileall -q app scripts   → COMPILE OK
-python -c "import app.main"           → ModuleNotFoundError: No module named 'dto'
-                                        at app/dto/report.py:5
+python -c "import app.main"           → ModuleNotFoundError: No module named
+                                        'app.repository.customer_repo'
+                                        at app/repository/__init__.py:4
 .env key names                        → SUPABASE_KEY / SUPABASE_KEY_ADMIN present
 .env.example key names                → SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY (mismatch)
 FastAPI dependencies=Depends(...)     → fixed (all four sites now pass a list)
-Static route count                    → 63 routes; 15 declare a guard; 0 malformed; 0 reachable
+Static route count                    → 57 routes; 10 declare a guard; 0 reachable
 ```
+
+> **Kiosk pivot:** customer accounts were removed. The `customer` endpoint, `Customer*` DTOs, and `CustomerRepository` are deleted, but the removal is incomplete and currently blocks startup. That work is tracked as [P0-6](#p0-6--customer-removal-is-incomplete). Customer-account-specific issues that no longer apply are listed under [🪦 Obsolete](#-obsolete).
 
 ---
 
@@ -50,12 +53,60 @@ except Exception:
 
 **Impact:** any failure after step 1 leaves orphaned `fulfillment`, `orders`, `cart`, or `gcash_payments` rows. Retries create duplicates. The raw exception text is returned to the client.
 
-**Fix:** one Postgres RPC that inserts fulfillment → order → cart → payment in a single transaction, validates stock/prices, and raises on failure. See [SERVICES.md §1.6](SERVICES.md#16-recommended-target) and [DATA_FLOWS.md §3](DATA_FLOWS.md#3-order-placement-current).
+**Fix:** one Postgres RPC that inserts fulfillment → order → cart → payment in a single transaction, validates stock/prices, and raises on failure. See [SERVICES.md §1.6](SERVICES.md#16-recommended-target) and [DATA_FLOWS.md §3](DATA_FLOWS.md#3-guest-order-placement-current).
 
 **Acceptance:** simulate a GCash insert failure and verify no fulfillment/order/cart rows remain.
 
----
+### P0-6 — Customer removal is incomplete
 
+**Severity:** 🔴 Critical · **Status:** Open
+
+The kiosk pivot deleted the customer feature, but stale references still prevent startup and leave the order flow pointed at a missing table.
+
+**Evidence**
+
+| Location | Problem |
+|---|---|
+| `app/repository/__init__.py:4` | `from .customer_repo import CustomerRepository` → **first import failure** |
+| `app/repository/__init__.py:21` | `"CustomerRepository"` still in `__all__` |
+| `app/main.py:7` | Imports deleted `app.api.endpoints.customer`; `include_router` also remains |
+| `app/api/deps.py:8` | `from app.repository import *` still triggers the broken package import; the dead `get_customer_repository` factory has been removed |
+| `app/api/endpoints/auth.py` | The whole module is commented out, including `router = APIRouter(...)`; `main.py:14` imports `router` and fails once the customer import is fixed |
+| `app/db/07_orders.sql:13,24-26` | `orders.cust_id` is `NOT NULL` with `fk_customer_id → customers(cust_id)` |
+| `app/repository/orders_repo.py:41-42` | Admin join uses `customers!inner` |
+| `app/schema/orders.py:13-17,42-45,60,64` | `RawCustomer`, `CustomerTarget`, `customer` block, `cust_id` |
+| `app/dto/order.py:10,31` | `OrderBase.cust_id` / `OrderUpdate.cust_id` |
+| `scripts/sample_data.sql:1-2,42-43` | Seeds the deleted `customers` table and `orders.cust_id` |
+
+**Already cleaned up:** `app/service/customer_service.py` was deleted, and the `get_customer_repository` factory was removed from `deps.py`. The remaining `deps.py` blocker is its `from app.repository import *` line.
+
+**Current startup chain (verified):**
+
+```text
+app.main
+└── app.api.endpoints.admin
+    └── app.api.auth
+        └── app.repository.__init__:4
+            └── .customer_repo  →  ModuleNotFoundError
+```
+
+After that line is removed, the next failure is `app/main.py:7` importing the deleted customer router. After that, `app/main.py:14` imports `router` from `app/api/endpoints/auth.py`, but the whole auth module — including `router = APIRouter(...)` — is commented out, so the import fails. The old `app/dto/report.py` bare-import bug ([P0-5](#p0-5--appdtoreportpy-imports-the-nonexistent-top-level-dto-package)) is already fixed.
+
+**Impact:** app cannot boot; order inserts fail because `orders.cust_id` references a table that no longer exists; the admin dashboard join cannot resolve; guest orders still require a customer id they cannot have.
+
+**Fix**
+1. Remove `CustomerRepository` from `repository/__init__.py` (import + `__all__`); replace `deps.py`'s `from app.repository import *` with explicit imports.
+2. Remove the customer import/router from `main.py`.
+3. Confirm `app/service/customer_service.py` stays deleted and nothing imports it.
+4. Restore a minimal `router = APIRouter(prefix="/auth")` in `auth.py`, or delete the module import/registration from `main.py`; remove the commented customer handlers either way.
+5. Drop `fk_customer_id` and `cust_id` from `orders` SQL (back up/backfill first).
+6. Replace `customers!inner` and the customer DTO block with delivery/pickup contact fields, or omit guest identity.
+7. Remove `cust_id` from `OrderBase`, `OrderCreate`, `OrderUpdate`, and `CreateOrderRequest`.
+8. Rewrite `scripts/sample_data.sql` without `customers`.
+
+**Acceptance:** `python -c "import app.main"` advances past all customer references; a fresh `07_orders.sql` creates cleanly; a guest order inserts with no `cust_id`; no `customer`/`cust_id` matches remain under `app/` except historical documentation.
+
+---
 
 ## 🟠 P1 — Security & data integrity
 
@@ -75,9 +126,10 @@ Routers with **no** auth dependency at all:
 | Pickup | `app/api/endpoints/fullfillment.py:46` | Anyone can read pickup schedules |
 | Riders | `app/api/endpoints/riders.py:20` | Anyone can CRUD riders |
 | Reports | `app/api/endpoints/report.py:9` | Anyone can read revenue |
-| Orders (most) | `app/api/endpoints/orders.py:15` | Anyone can create/list/get orders |
+| Orders (guest routes) | `app/api/endpoints/orders.py:20–68` | Anyone can create orders or enumerate orders by id |
+| Auth | `app/api/endpoints/auth.py` | 0 active routes; no login/logout/me |
 
-**Impact:** full data exposure and tampering. Only 15 of 63 routes declare a guard, and the app does not import yet (P0-5), so none are currently reachable at all.
+**Impact:** full data exposure and tampering. Only 10 of 57 routes declare a guard, and the app does not import yet (P0-6), so none are currently reachable at all.
 
 **Fix:** router-level dependencies:
 
@@ -89,9 +141,9 @@ router = APIRouter(
 )
 ```
 
-Use `get_current_user` for customer-scoped routers and `require_admin` for operational ones. Keep only `GET /`, `GET /products*`, and token validation public.
+Use `require_admin` for operational routers. Keep product reads and guest order create/lookup explicitly public; do not add a customer-scoped guard because customer accounts no longer exist.
 
-**Acceptance:** an anonymous request to every non-public route returns 401.
+**Acceptance:** an anonymous request to `/api/inventory`, `/api/reports/weekly`, and `GET /api/orders` returns 401; `GET /api/products` and `POST /api/orders` still work without a token.
 
 ---
 
@@ -104,44 +156,15 @@ Use `get_current_user` for customer-scoped routers and `require_admin` for opera
 - `app/service/order_service.py:94–99` — both are passed straight into `OrderCreate`.
 - `app/api/endpoints/orders.py:20–37` — no auth dependency.
 
-**Impact:** anyone can place an order as another customer and set the total to ₱0.01. GCash amount copies the same value.
+**Impact:** anyone can place an order with a fabricated `cust_id` and set the total to ₱0.01. GCash amount copies the same value. Since the customer table is gone, the fabricated id also makes the insert fail — but the trust problem remains.
 
 **Fix**
-1. Derive `cust_id` from `current_user["sub"]`.
-2. Compute `total_amount` from `cart` lines × current product prices inside the transaction.
+1. Remove `cust_id` from the guest request; there is no customer identity to derive.
+2. Compute `total_amount` from cart lines × current product prices inside the transaction.
 3. Ignore/reject any client-supplied total.
 4. Validate `prod_ids` exist and are available.
 
-**Acceptance:** posting a body with `cust_id` of another user either fails or is ignored; posting `total_amount: 0.01` still charges the correct total.
-
----
-
-### P1-3 — Customer and order authorization is missing or wrong
-
-**Severity:** 🟠 High · **Status:** Open
-
-**Customer routes** (`app/api/endpoints/customer.py`)
-
-| Route | Guard | Problem |
-|---|---|---|
-| `POST /customers` | none | Public account creation with arbitrary `cust_id` |
-| `GET /customers/{id}` | `get_current_user` | Any user can read any customer |
-| `PUT /customers/{id}` | `get_current_user` | Any user can update any customer |
-| `DELETE /customers/{id}` | `get_current_user` | Any user can delete any customer |
-
-**Order routes** (`app/api/endpoints/orders.py`)
-
-- `GET /orders/customer/{customer_id}` uses `verify_ownership`, which expects `order_id`. The list syntax is fixed (see Resolved P0-2), but the dependency still demands an unrelated `?order_id=` query parameter and then returns all orders for the path customer.
-- `PUT`/`DELETE`/bill are intended to be owner-only but the dependency semantics do not match their parameters.
-- Admins are blocked by the strict `sub == cust_id` comparison.
-
-**Fix**
-- Add `require_admin` to customer list/delete; scope customer read/update to `sub` (or add `/customers/me`).
-- Replace `verify_ownership` with an explicit handler check or a dependency that takes `customer_id` and compares it to `sub`.
-- Add an admin bypass for order management.
-- Remove `cust_id` from update payloads.
-
-**Acceptance:** customer A receives 403 for customer B's profile and orders; admin receives 200.
+**Acceptance:** a guest order body without `cust_id` succeeds; posting `total_amount: 0.01` still charges the correct total.
 
 ---
 
@@ -153,9 +176,9 @@ None of `app/db/*.sql` contains `alter table … enable row level security`. Wit
 
 **Impact:** endpoint auth alone is insufficient; anyone with the public anon key (shipped to browsers) can query Supabase directly.
 
-**Fix:** enable RLS and add policies. See [AUTH.md §7](AUTH.md#7-database-rls) for a full policy sketch.
+**Fix:** enable RLS and add policies. See [AUTH.md §8](AUTH.md#8-database-rls) for a full policy sketch.
 
-**Acceptance:** using only the anon key, `select * from customers` returns zero rows / permission denied.
+**Acceptance:** using only the anon key, `select * from orders` returns zero rows / permission denied. `customers` no longer exists and has no policy.
 
 ---
 
@@ -258,31 +281,25 @@ Also change `CartRepository`'s `pk_field` from `"cust_id"` to a real key (see P2
 
 ---
 
-## 🟡 P2 — Correctness & contracts
+### P1-11 — Guest order lookup has no secret and no rate limit
 
-### P2-2 — Customer lookup methods return `None`
+**Severity:** 🟠 High · **Status:** Open
 
-**Severity:** 🟡 Medium · **Status:** Open
+**File:** `app/api/endpoints/orders.py:50–68`
 
-**File:** `app/repository/customer_repo.py:11–20`
+`GET /api/orders/{order_id}` is public and looks up by sequential `ord_id`. There is no order code, contact check, token, or rate limit.
 
-```python
-def get_by_email(self, cust_email: str):
-    self.table.select("*").eq("cust_email", cust_email).execute()   # no return
+**Impact:** anyone can enumerate every order (`/api/orders/1`, `/2`, …), read its contents and totals, and infer daily volume. A kiosk guest cannot prove which order is theirs.
 
-def get_by_phone(self, phone_number: str):
-    self.table.select("*").eq("cust_cont_no", phone_number).execute() # no return
-```
+**Fix:** generate a non-sequential `order_code` (or signed lookup token) at order creation and require it for guest retrieval. Optionally require the delivery contact number as a second factor. Add rate limiting. Keep the admin list/details routes behind `require_admin`.
 
-**Impact:** any future caller always gets `None`, causing duplicate accounts or false "not found" results.
-
-**Fix:** return the first validated row or `None`.
-
-**Acceptance:** unit test with a mocked client returns a `Customer`.
+**Acceptance:** a request with a guessed sequential id but no correct code returns 404/403; a guest with the code can retrieve exactly their order.
 
 ---
 
-### P2-3 — Weekly report cuts off Sunday and depends on missing column
+## 🟡 P2 — Correctness & contracts
+
+### P2-3 — Weekly report cuts off Sunday and uses creation time
 
 **Severity:** 🟡 Medium · **Status:** Open
 
@@ -312,14 +329,14 @@ total_revenue=sum(Decimal(o.total_amount) for o in completed)
 
 | Line | Problem |
 |---|---|
-| 2–5 | Inserts customers without `cust_id` (PK, no default) |
-| 43–46 | Inserts `orders (cust_id, ord_pay_meth, ord_f_type)`; current columns are `payment_method`, `fulfillment_id` |
+| 1–5 | Inserts into the deleted `customers` table |
+| 42–46 | Inserts `orders (cust_id, ord_pay_meth, ord_f_type)`; current columns are `payment_method`, `fulfillment_id`, and `cust_id` is being removed |
 | 68–73 | Inserts into `invoices`, which does not exist |
 | 9–11 | Supplies product ids explicitly (works only because ids are not generated) |
 
 **Impact:** `python -m scripts.add_sample_data` fails on a fresh database.
 
-**Fix:** rewrite against `07_orders.sql`/`09_gcash_payments.sql`, supply UUIDs, create fulfillment rows, and remove invoices. Or replace with a Supabase seed file.
+**Fix:** rewrite against the kiosk schema (`01_staff.sql` … `10_rpc.sql`), remove all `customers`/`cust_id` inserts, create fulfillment rows, and remove invoices. Or replace with a Supabase seed file.
 
 **Acceptance:** seed runs cleanly on a freshly initialized DB.
 
@@ -332,7 +349,6 @@ total_revenue=sum(Decimal(o.total_amount) for o in completed)
 | Location | Issue |
 |---|---|
 | `app/api/endpoints/orders.py:40–42` | Returns every order |
-| `app/api/endpoints/customer.py:48–55` | Returns every customer |
 | `app/api/endpoints/cart.py:41–55` | Returns every cart row |
 | `app/api/endpoints/products.py:111–115` | 2+ queries per product/ingredient |
 | `app/service/order_service.py:65–79` | One product query per cart line |
@@ -424,7 +440,7 @@ Includes Jupyter/IPython (`ipython`, `jupyter_client`, `jupyter_core`, `nbclient
 
 **Severity:** 🔵 Low · **Status:** Open
 
-- Only `print()` in `app/api/endpoints/auth.py:87`.
+- No active logging at all: the only `print()` calls in `app/api/endpoints/auth.py` are inside commented-out code.
 - No request ID, no log levels, no JSON logs.
 - No `GET /health`.
 - Errors are ad-hoc `HTTPException` strings; DB errors leak through `OrderService`.
@@ -442,7 +458,6 @@ Includes Jupyter/IPython (`ipython`, `jupyter_client`, `jupyter_core`, `nbclient
 | Brand | `app/main.py:17` says **CookieKrave**; project is **CookieCrave** |
 | Module | `app/api/endpoints/fullfillment.py` (three `l`s) |
 | Model | `app/dto/fullfillement.py` (three `l`s) |
-| Service | `app/service/customer_service.py` defines `SupplyChainService` |
 | Route prefix | `/fullfillment` is *not* used; the router paths are `/fulfillment`, `/delivery`, `/pickup` |
 | Legacy fields | `ord_pay_meth`, `ord_f_type` in `CreateOrderRequest` |
 
@@ -467,7 +482,7 @@ Includes Jupyter/IPython (`ipython`, `jupyter_client`, `jupyter_core`, `nbclient
 
 **Severity:** 🔵 Low · **Status:** Open
 
-- No indexes on `orders.cust_id`, `orders.order_status`, `orders.ord_time`, `cart.ord_id`, `bom.inv_id`, `delivery.rider_id`.
+- No indexes on `orders.order_status`, `orders.ord_time`, `cart.ord_id`, `bom.inv_id`, `delivery.rider_id`. (`orders.cust_id` is going away, so do not index it.)
 - All FKs except `gcash_payments` are `NO ACTION`, so deletes fail once children exist.
 
 **Fix:** add indexes (see [DATABASE.md §6](DATABASE.md#6-proposed-reconciliation-ddl)); decide per-FK whether to cascade, restrict, or soft-delete.
@@ -491,12 +506,13 @@ Includes Jupyter/IPython (`ipython`, `jupyter_client`, `jupyter_core`, `nbclient
 
 | Severity | Open | Items |
 |---|---:|---|
-| 🔴 P0 | 2 | P0-4, P0-5 |
-| 🟠 P1 | 9 | P1-1 … P1-6, P1-8 … P1-10 |
-| 🟡 P2 | 8 | P2-2 … P2-9 |
+| 🔴 P0 | 2 | P0-4, P0-6 |
+| 🟠 P1 | 9 | P1-1 … P1-6, P1-8 … P1-11 |
+| 🟡 P2 | 7 | P2-3 … P2-9 |
 | 🔵 P3 | 6 | P3-1 … P3-3, P3-5 … P3-7 |
-| **Total open** | **25** | |
-| ✅ Resolved | 6 | P0-1, P0-2, P0-3, P1-7, P2-1, P3-4 |
+| **Total open** | **24** | |
+| ✅ Resolved | 7 | P0-1, P0-2, P0-3, P0-5, P1-7, P2-1, P3-4 |
+| 🪦 Obsolete | 2 | P1-3, P2-2 |
 
 ---
 
@@ -515,9 +531,10 @@ Includes Jupyter/IPython (`ipython`, `jupyter_client`, `jupyter_core`, `nbclient
 
 ## Suggested fix order
 
-2. **P1-1 → P1-5** — auth, identity, RLS, admin.
+1. **P0-6** — finish the kiosk cleanup; it is the only thing blocking startup.
+2. **P1-1, P1-2, P1-4, P1-11** — endpoint auth, guest access model, RLS, order lookup.
 3. **P0-4, P1-6** — transactional order + idempotent stock.
-4. **P1-8 → P1-10** — product create, cart delete, rider location.
+4. **P1-5, P1-8 → P1-10** — staff invite, product create, cart delete, rider location.
 5. **P2** — contract fixes.
 6. **P3** — quality and tests.
 
@@ -529,23 +546,52 @@ The checkbox version is in **[FIX_PLAN.md](FIX_PLAN.md)**.
 
 ---
 
+## 🪦 Obsolete
+
+Issues that no longer apply because the feature they described was removed in the kiosk pivot. IDs stay reserved so the numbering remains stable.
+
+### P1-3 — Customer and order authorization was missing or wrong
+
+**Severity:** 🟠 High · **Status:** Obsolete (kiosk pivot)
+
+**Was:** `/api/customers` allowed public account creation with an arbitrary `cust_id`, and read/update/delete only checked for *any* valid JWT — not ownership. Order mutations used `verify_ownership`, which expected an unrelated `order_id`, and admins were blocked by the strict `sub == cust_id` comparison.
+
+**Why obsolete:** `app/api/endpoints/customer.py`, the `Customer*` DTOs, `CustomerRepository`, and the `customers` table were deleted. There is no customer profile to authorize and no customer JWT.
+
+**What remains open:** guest order access control is now tracked as [P1-11](#p1-11--guest-order-lookup-has-no-secret-and-no-rate-limit); the unusable `verify_ownership` dependency and the legacy `/orders/customer/{customer_id}` route are part of [P0-6](#p0-6--customer-removal-is-incomplete).
+
+---
+
+### P2-2 — Customer lookup methods returned `None`
+
+**Severity:** 🟡 Medium · **Status:** Obsolete (kiosk pivot)
+
+**Was:** `CustomerRepository.get_by_email` and `get_by_phone` ran a select but forgot to `return`, so every caller got `None` and duplicate-account checks were unreliable.
+
+**Why obsolete:** `app/repository/customer_repo.py` was deleted with the customer feature. There is no customer lookup left.
+
+**What remains open:** the stale `CustomerRepository` import in `repository/__init__.py` is part of [P0-6](#p0-6--customer-removal-is-incomplete).
+
+---
+
 ## ✅ Resolved
 
 Fixed items, newest first. Each entry records what was wrong, what changed, and the evidence that it is closed. Keep them here rather than deleting them — they double as a regression checklist.
 
 ### P0-5 — `app/dto/report.py` imports the nonexistent top-level `dto` package
 
-**Severity:** 🔴 Critical · **Status:** Open
+**Severity:** 🔴 Critical · **Resolved:** December 2026
 
 **File:** `app/dto/report.py:5`
 
+**Was:**
 ```python
 from dto.enums import OrderStatus   # ❌ there is no top-level `dto` package
 ```
 
-Every other module imports from `app.dto.…`. This one file uses a bare `dto.…` absolute import, which only resolves if `app/` itself is on `sys.path`. The app is launched from the repository root, so `dto` is not importable.
+Every other module imports from `app.dto.…`. This one file used a bare `dto.…` absolute import, which only resolves if `app/` itself is on `sys.path`. The app is launched from the repository root, so `dto` was not importable.
 
-**Import chain (verified):**
+**Historical import chain (when it was the first failure):**
 
 ```text
 app.main
@@ -556,17 +602,17 @@ app.main
                 └── app.dto.report:5   →  ModuleNotFoundError: No module named 'dto'
 ```
 
-**Impact:** `import app.main` fails, so the API cannot start, `/docs` is unreachable, and all 63 routes are unreachable. This is now the **first** startup failure (it replaced P0-1).
-
-**Fix:** use the same absolute import style as the rest of the package:
+**Fix applied:** the file now uses the same absolute import style as the rest of the package:
 
 ```python
 from app.dto.enums import OrderStatus
 ```
 
+**Verification:** `app/dto/report.py:5` reads `from app.dto.enums import OrderStatus`. The next startup failure is the stale `customer_repo` import tracked as [P0-6](#p0-6--customer-removal-is-incomplete).
+
 **Note:** `report.py` only needs `OrderStatus` to type `orders_by_status`, and `app/service/report_service.py:2` re-imports it from `app.dto.report`. Cleaner is to import it from `app.dto.enums` in `report_service.py` and keep `report.py` free of enum imports.
 
-**Acceptance:** `python -c "import app.main"` exits 0 (or advances past this module to the next error).
+**Acceptance:** `python -c "import app.main"` exits 0 (or advances past this module to the next error). ✅ Advances to P0-6.
 
 ---
 
@@ -635,7 +681,7 @@ class OrderStatus(str, Enum):
 
 **Verification:** the modules import without the `TypeError`; a static scan finds no remaining `dependencies=Depends(` (only `dependencies=[Depends(`).
 
-**Still open:** the *semantics* of `verify_ownership` are wrong for `GET /orders/customer/{customer_id}` — tracked as **P1-3**.
+**Still open:** the *semantics* of `verify_ownership` are obsolete with guest ordering; the legacy order route and dependency are part of **P0-6**, and guest lookup is **P1-11**.
 
 ---
 
@@ -650,12 +696,12 @@ class OrderStatus(str, Enum):
 | File | Now |
 |---|---|
 | `app/api/endpoints/admin.py:4` | `from app.api.auth import require_admin` |
-| `app/api/endpoints/customer.py:8` | `from app.api.auth import require_admin, get_current_user` |
+| `app/api/endpoints/customer.py:8` | `from app.api.auth import require_admin, get_current_user` *(file since deleted)* |
 | `app/api/endpoints/auth.py:7` | `from app.api.auth import get_current_user` |
 
 The reverse edge (`app/api/auth.py:11` importing repositories from `app.api.deps`) still exists, which is why re-exporting auth functions from `deps.py` would create a cycle. The direct-import approach used here is correct.
 
-**Verification:** the startup failure moved past these modules; the next error is now **P0-5**.
+**Verification:** the startup failure moved past these modules; the next error is now **P0-6** (the deleted `customer_repo` import).
 
 ---
 
@@ -702,4 +748,4 @@ from app.api.deps import get_order_service, get_order_repository
 
 **Verification:** a scan of `app/` finds `def get_supabase` exactly once.
 
-**Residual (not worth a separate ID):** `app/api/deps.py:8` still uses `from app.repository import *`. Replace it with explicit imports; star imports hide missing names and make the P0-5 failure chain harder to read.
+**Residual (not worth a separate ID):** `app/api/deps.py:8` still uses `from app.repository import *`. Replace it with explicit imports; star imports hide missing names and made the P0-6 failure chain harder to read.
