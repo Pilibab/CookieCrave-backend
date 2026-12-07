@@ -33,7 +33,6 @@ class OrderService:
         self.gcash_repo = gcash_repo
 
     # ? wont it be better to fetch also or ensure that the returned query 
-    # ? contains cust_id that way we ensure that the grabbed query is made by the customer
     def get_final_bill(self, order_id: int) -> FinalBillResponse:
         # 1. Fetch data
         order = self.order_repo.get_by_id(order_id)
@@ -78,7 +77,6 @@ class OrderService:
             )
 
             order_to_create = OrderCreate(
-                cust_id=order_details.cust_id,
                 total_amount=order_details.total_amount,
                 payment_method=order_details.ord_pay_meth,
                 fulfillment_id=fulfillment.fulfillment_id
@@ -133,7 +131,6 @@ class OrderService:
 
         for row in parsed_raw_orders:
             # get customer data 
-            customer_data = row.get("customers") or {}
 
             formatted_items: List[CartItemTarget] = []
             for cart_item in row.get("cart", []):
@@ -156,11 +153,6 @@ class OrderService:
                 "ord_time": row.get("ord_time"),
                 "total_amount": row.get("total_amount"),
                 "order_status": row.get("order_status"),
-                "customer": {
-                    "cust_id": customer_data.get("cust_id"),
-                    "customer_name": f"{customer_data.get('cust_firstname', '')} {customer_data.get('cust_lastname', '')}".strip(),
-                    "email": customer_data.get("cust_email"),
-                },
                 "cart_items": formatted_items,
             })
 

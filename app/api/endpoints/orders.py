@@ -1,7 +1,6 @@
 # backend/app/api/endpoints/orders.py
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import List, Dict, Any
-from uuid import UUID
 
 
 from app.dto.order import Order, OrderUpdate
@@ -74,23 +73,6 @@ def get_order_by_id(
     summary="Get orders by customer",
     dependencies=[Depends(verify_ownership)]
 )
-def get_orders_by_customer(
-    customer_id: UUID, 
-    repo: OrderRepository = Depends(get_order_repository)
-):
-    """
-    Retrieves all orders made by a specific customer.
-    """
-    orders = repo.get_orders_by_customer(customer_id)
-    # if not orders:
-    #     raise HTTPException(
-    #         status_code=status.HTTP_404_NOT_FOUND, 
-    #         detail=f"No orders found for customer {customer_id}."
-    #     )
-        
-    orders_list: List[Order] = orders if orders else []
-        
-    return orders_list
 
 
 @router.put(
