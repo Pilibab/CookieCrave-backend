@@ -49,7 +49,7 @@ sequenceDiagram
     S->>FR: create(FulfillmentCreate(type))
     FR->>DB: insert fulfillment
     DB-->>FR: fulfillment_id
-    S->>OR: create(OrderCreate(cust_id, total, payment_method, fulfillment_id))
+    S->>OR: create(OrderCreate(total, payment_method, fulfillment_id))
     OR->>DB: insert orders
     DB-->>OR: order row
     S->>S: Counter(prod_ids) → quantities
@@ -69,7 +69,6 @@ sequenceDiagram
 
 | Key | Source | Trusted? |
 |---|---|---|
-| `cust_id` | request body | ❌ legacy client-chosen customer id; no guest meaning |
 | `total_amount` | request body | ❌ client-chosen |
 | `ord_pay_meth` | request body | ✅ typed as `PaymentMethod` (`Cash` / `GCash`) |
 | `ord_f_type` | request body | ✅ validated by `FulfillmentCreate` pattern |
@@ -102,7 +101,7 @@ except Exception as e:
 
 | Failure point | Result |
 |---|---|
-| `orders.cust_id` FK points at deleted `customers` | order insert fails → orphan fulfillment |
+| `orders.cust_id` is `NOT NULL` with a dangling FK to deleted `customers` | order insert fails (the app no longer sends a value) → orphan fulfillment |
 | `prod_id` FK invalid | cart insert fails → orphan order + fulfillment |
 | GCash without reference | error **after** order/cart inserts → orphan order |
 | GCash insert fails (duplicate `ord_id`, amount overflow) | orphan order + cart |
@@ -130,7 +129,7 @@ flowchart LR
 
 - Computes `offset = (page - 1) * page_size`.
 - Calls `OrderRepository.get_orders_with_details(limit, offset)` — one PostgREST query with nested `customers!inner`, `cart`, and `products`.
-- Passes rows through `_format_orders_dto`.
+- Passes rows through `_format_orders_dto`, which no longer reads a `customer` block.
 - ⚠️ `customers!inner` targets a deleted table, so the query currently fails.
 
 ### 1.4 `_format_orders_dto(raw_rows)`
@@ -143,11 +142,6 @@ Validates raw rows with `TypeAdapter(list[RawOrder])`, then builds `OrderRespons
   "ord_time": "…",
   "total_amount": 145.0,
   "order_status": "Pending",
-  "customer": {
-    "cust_id": "…",
-    "customer_name": "Ada Lovelace",
-    "email": "ada@example.com"
-  },
   "cart_items": [
     {
       "prod_id": 101,
@@ -161,9 +155,8 @@ Validates raw rows with `TypeAdapter(list[RawOrder])`, then builds `OrderRespons
 ```
 
 **Notes**
-- The `customer` block is **legacy**: `customers` no longer exists, and the formatter still reads `row.get("customers")`.
-- `customer_name` is `firstname + lastname` with `strip()`.
-- Missing `customers`/`cart`/`products` are tolerated with `or {}` / `.get(..., [])`.
+- The `customer` block has been removed from the formatter; the join still selects `customers!inner` but its data is ignored.
+- Missing `cart`/`products` are tolerated with `.get(..., [])`.
 - `RawOrder` requires `total_amount`; the column now exists in the DDL.
 - Returns plain dicts, not `OrderResponse` instances.
 - The kiosk replacement is to read delivery/pickup contact fields (or omit guest identity entirely).
@@ -172,14 +165,14 @@ Validates raw rows with `TypeAdapter(list[RawOrder])`, then builds `OrderRespons
 
 | # | Issue | Impact |
 |---|---|---|
-| 1 | Client-controlled `cust_id` and `total_amount` | Price manipulation; `cust_id` has no guest meaning |
+| 1 | Client-controlled `total_amount` | Price manipulation; totals are never recomputed |
 | 2 | No transaction | Orphaned rows |
 | 3 | Broad `except Exception` | Masks bugs; leaks DB errors |
 | 4 | No stock/BOM checks | Orders can be placed for unavailable products |
 | 5 | No fulfillment subtype row | Delivery/pickup data missing |
 | 6 | N+1 in bill | Slow for large carts |
 | 7 | No price snapshot | Historical bills change when prices change |
-| 8 | `orders.cust_id` FK targets deleted `customers` | Core create flow fails |
+| 8 | `orders.cust_id` is `NOT NULL` with a dangling FK | Core create flow fails; the app no longer sends the value |
 | 9 | No idempotency key | Double-submit creates duplicate orders |
 
 ### 1.6 Recommended target

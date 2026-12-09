@@ -4,7 +4,7 @@
 
 This document covers the current auth implementation, the exact checks performed, and the gaps that make most of the API open. It reflects the kiosk pivot: the `customers` table, customer DTOs, customer repository, and `/api/customers` routes are gone.
 
-> **Startup blocker:** `app/repository/__init__.py:4` still imports the deleted `customer_repo`, so `import app.api.auth` fails before any check runs. After that is fixed, `main.py:14` fails importing `router` from the fully commented-out `auth.py`. See [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
+> **Startup blocker:** `app/repository/__init__.py:4` still imports the deleted `customer_repo`, so `import app.api.auth` fails before any check runs. `main.py` no longer imports the commented-out `/auth` module. See [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
 
 ---
 
@@ -198,7 +198,7 @@ With customer accounts gone, there is no `sub` to compare. Options, in order of 
 2. **Order lookup by opaque code.** For guest status checks, add a non-sequential `order_code` (or signed token) returned at creation and required for `GET /api/orders/{id}`. Do not rely on sequential `ord_id`.
 3. **Contact verification.** For pickup/delivery changes, require the contact number on the order in addition to the order code.
 
-Delete `verify_ownership` and `get_orders_by_customer`/`GET /orders/customer/{customer_id}` as part of [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
+Delete `verify_ownership` and the stacked `GET /orders/customer/{customer_id}` route as part of [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete). (`get_orders_by_customer` is already gone.)
 
 ---
 
@@ -206,7 +206,7 @@ Delete `verify_ownership` and `get_orders_by_customer`/`GET /orders/customer/{cu
 
 **File:** `app/api/endpoints/auth.py`
 
-The file is **entirely commented out** — there is no `router` object at all. `app/main.py:14` still does `from app.api.endpoints.auth import router as auth_router`, so after the customer import is removed the app fails with `ImportError: cannot import name 'router'`. Even if that import succeeded, `main.py:49` registers `auth_router` the same way.
+The file is **entirely commented out** — there is no `router` object at all. `app/main.py` no longer imports or registers it, so it cannot block startup; re-enabling that import without restoring a router would raise `ImportError: cannot import name 'router'`.
 
 ```python
 # The entire module is comments today:
@@ -241,7 +241,7 @@ No customer branch, no profile insert, no name parsing.
 
 ### Defect history
 
-The old handler imported `get_current_user` from `app.api.deps` instead of `app.api.auth`, and lazily provisioned customer rows. Both bugs are gone only because the whole module is commented out. The remaining blocker is that `main.py` still imports a `router` the module no longer defines.
+The old handler imported `get_current_user` from `app.api.deps` instead of `app.api.auth`, and lazily provisioned customer rows. Both bugs are gone only because the whole module is commented out. The import is now commented out in `main.py`, so the module no longer blocks startup; rebuilding `/auth` remains a Phase 2 auth task.
 
 ---
 
@@ -252,7 +252,7 @@ Guest ordering creates rows without a JWT. The backend must not trust a client-s
 | Operation | Proposed access |
 |---|---|
 | `GET /products`, `GET /products/{id}` | Public |
-| `POST /orders` | Public; backend ignores any client `cust_id` and computes money |
+| `POST /orders` | Public; backend ignores any client identity and computes money |
 | `POST /delivery`, `POST /pickup` | Public; contact details are the guest's own data |
 | `GET /orders/{id}` | Requires an order code/token, not just `ord_id` |
 | `PUT/DELETE /orders/{id}`, bill | Admin only |
@@ -261,7 +261,7 @@ Guest ordering creates rows without a JWT. The backend must not trust a client-s
 
 Notes:
 
-- `POST /orders` currently still requires `cust_id` and `total_amount` in `CreateOrderRequest`; both are kiosk-legacy defects ([P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete)).
+- `POST /orders` no longer requires `cust_id`, but it still accepts `total_amount` in `CreateOrderRequest`; the money half is a kiosk-legacy defect ([P1-2](KNOWN_ISSUES.md#p1-2--the-client-controls-the-order-total)).
 - `GET /orders/{id}` is currently public and accepts sequential integer IDs, so anyone can enumerate orders. Treat this as an open issue even after the customer cleanup.
 - Guest cart rows currently use a `cust_id`-based primary key in code (`CartRepository(pk_field="cust_id")`) while the SQL `cart` table has no such column. The target is an order-scoped cart keyed by `cart_id` or `(ord_id, prod_id)`.
 
@@ -355,7 +355,7 @@ Guest sessions need no cookie at all. If you introduce an order-access cookie or
 |---|---|---|---|
 | Products | Public | Admin | ✅ intended |
 | Orders — list/admin view | Admin | Admin | ✅ intended |
-| Orders — create | Public (guest) | Public (guest) | ⚠️ intended, but body still trusts `cust_id` / `total_amount` |
+| Orders — create | Public (guest) | Public (guest) | ⚠️ intended, but body still trusts `total_amount` |
 | Orders — get by id | Public | — | ❌ sequential-ID enumeration; no order code |
 | Orders — update/delete/bill | Legacy `verify_ownership` (unusable) | Legacy `verify_ownership` | ❌ needs admin-only |
 | Orders — by customer | Legacy `verify_ownership` | — | ❌ obsolete with customer accounts |
@@ -365,13 +365,13 @@ Guest sessions need no cookie at all. If you introduce an order-access cookie or
 | Fulfillment/Delivery/Pickup | Public | Public | ❌ |
 | Riders | Public | Public | ❌ |
 | Reports | Public | — | ❌ financial data |
-| Staff invites | — | Admin (blocked by imports) | ⚠️ |
+| Staff invites | — | Admin (route currently fails on `"STAFF"` casing) | ⚠️ |
 | ~~Customers~~ | — | — | **Removed** |
 
 ### Attack scenarios enabled today
 
 1. **Enumerate every order** with `GET /api/orders/1`, `/2`, `/3` — no auth and no ownership check.
-2. **Place an order with any `cust_id` and a ₱0.01 `total_amount`** because `POST /api/orders` trusts the request body.
+2. **Place an order with a ₱0.01 `total_amount`** because `POST /api/orders` trusts the request body.
 3. **Wipe inventory** by calling `PATCH /api/inventory/{id}/adjust-stock?amount=-999999`.
 4. **Alter recipes and stock** because inventory/BOM writes need no auth.
 5. **Delete riders/fulfillments** and disrupt operations.
@@ -396,7 +396,7 @@ flowchart TD
 
 ### Implementation order
 
-1. **Finish the kiosk cleanup.** Remove `CustomerRepository` from `app/repository/__init__.py`, replace `deps.py`'s star import with explicit imports, remove the `customer` import/router from `main.py`, and drop `cust_id` from DTOs/SQL. (`customer_service.py` is already deleted.)
+1. **Finish the kiosk cleanup.** Remove `CustomerRepository` from `app/repository/__init__.py`, replace `deps.py`'s star import with explicit imports, and drop `cust_id` from the SQL schema and admin join. (`customer_service.py`, the customer router import, and the `/auth` registration are already gone.)
 2. **Keep auth in one module.** `get_current_user` and `require_admin` in `app/api/auth.py`; import them from there everywhere. Do not resurrect `verify_ownership`.
 3. **Add router-level guards:**
    ```python
@@ -407,7 +407,7 @@ flowchart TD
    )
    ```
 4. **Keep guest routes explicitly public.** `GET /products`, `POST /orders`, delivery/pickup creation, and order lookup by code.
-5. **Derive money server-side.** Remove `cust_id` and `total_amount` from the guest request contract; compute totals from cart + product prices.
+5. **Derive money server-side.** Remove the client-supplied `total_amount` from the guest request contract (`cust_id` is already gone); compute totals from cart + product prices.
 6. **Add `require_staff`** that accepts `admin`, `manager`, `baker` where appropriate, and keep `require_admin` for destructive operations.
 7. **Use the service client for staff lookups**, or add an RLS policy allowing authenticated users to read their own staff row.
 8. **Enable RLS** and test with the anon key.

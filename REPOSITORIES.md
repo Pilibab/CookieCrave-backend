@@ -80,7 +80,7 @@ There is no customer repository anymore. The table is gone, the DTOs are gone, a
 | `app/repository/__init__.py:4` | `from .customer_repo import CustomerRepository` | Delete the import + `__all__` entry |
 | `app/repository/__init__.py:21` | `"CustomerRepository"` in `__all__` | Delete |
 | `app/api/deps.py:8` | `from app.repository import *` still triggers the broken package import; the `get_customer_repository` factory was already removed | Replace the star import with explicit imports |
-| `app/api/endpoints/auth.py` | Entire module commented out; no `router` object. Old `CustomerRepository(...)` calls survive only in comments (lines 50, 106) | Restore a minimal router or remove the `main.py` import; delete commented handlers |
+| `app/api/endpoints/auth.py` | Entire module commented out; no `router` object. Old `CustomerRepository(...)` calls survive only in comments (lines 50, 106) | Rebuild a minimal router in Phase 2; keep the `main.py` import disabled until then |
 
 Guest contact data belongs in `delivery` / `pick_up`, not in a customer repository.
 
@@ -153,7 +153,6 @@ if current:
 
 | Method | Behavior |
 |---|---|
-| `get_orders_by_customer(cust_id)` ⚠️ | `select("*").eq("cust_id", cust_id)` → `list[Order]` — **obsolete** with guest ordering |
 | `get_orders_between(week_start, week_end)` | `select("*").gte("ord_time", start).lte("ord_time", end)` → `list[Order]` |
 | `get_orders_with_details(limit, offset)` | Nested PostgREST join, ordered by `ord_time desc`, ranged |
 
@@ -183,7 +182,7 @@ self.table.select("""
 - `total_amount` **does exist** in `07_orders.sql`; the select is valid.
 - Relies on PostgREST detecting FKs from `cart.prod_id`; the `orders.cust_id` FK is dangling.
 - No count query, so the client cannot know total pages.
-- `get_orders_by_customer` is only reachable from the obsolete `GET /orders/customer/{customer_id}` route and should be deleted with [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
+- The obsolete `GET /orders/customer/{customer_id}` decorator remains stacked on `update_order`, but `get_orders_by_customer` has been deleted.
 
 ---
 
@@ -316,7 +315,7 @@ There is no mapping from Postgres error codes to HTTP statuses. A unique violati
 ### Priority fixes
 
 - [ ] **Unblock imports:** remove `CustomerRepository` from `repository/__init__.py` and replace `deps.py`'s star import with explicit imports. (`customer_service.py` is already deleted.)
-- [ ] `OrderRepository`: replace `customers!inner` with guest/delivery fields; delete `get_orders_by_customer`.
+- [ ] `OrderRepository`: replace `customers!inner` with guest/delivery fields. (`get_orders_by_customer` is already deleted.)
 - [ ] `CartRepository`: change `pk_field` to `ord_id` (or add a real `cart_id`), and fix `check_item_in_cart` columns.
 - [ ] `RiderRepository`: implement `update_location` **and** add the column, or delete the route.
 - [ ] `InventoryRepository.adjust_stock`: move to an atomic RPC with sufficiency check.

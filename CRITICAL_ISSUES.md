@@ -8,7 +8,7 @@ Wellness check of the CookieKrave project (Aug 2026). Overall verdict at the tim
 
 Everything below is scoped to code outside Supabase data-access (those were excluded from the review).
 
-> **Kiosk update:** the `customers` table, `app/api/endpoints/customer.py`, the `Customer*` DTOs, and `CustomerRepository` are deleted. There is no customer sign-in or customer identity. Guest contact details live on `delivery` / `pick_up`; only staff/admin authenticate. The backend is mid-migration: stale customer references and a fully commented-out `/auth` module currently block startup ([P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete)).
+> **Kiosk update:** the `customers` table, `app/api/endpoints/customer.py`, the `Customer*` DTOs, and `CustomerRepository` are deleted. There is no customer sign-in or customer identity. Guest contact details live on `delivery` / `pick_up`; only staff/admin authenticate. The backend is mid-migration: the stale `CustomerRepository` re-export in `repository/__init__.py` currently blocks startup, and `cust_id`/`customers` references remain in the order SQL and admin join ([P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete)).
 
 ---
 
@@ -29,14 +29,15 @@ At review time, orders, products, inventory, cart, BOM, fulfillment, riders, and
 
 ### 2. Server trusts the client on order creation — ⚠️ still open (P1-2 / P0-6)
 
-`CreateOrderRequest` still accepts `total_amount` from the client, and `OrderService.create_order` stores it without recomputing. It also still requires a `cust_id`, which is a leftover from the customer-account model.
+`CreateOrderRequest` no longer carries `cust_id`, but it still accepts `total_amount` from the client, and `OrderService.create_order` stores it without recomputing.
 
 Consequences:
 
 - Any guest can set `total_amount` to ₱0.01.
-- There is no real customer identity to spoof anymore, but the fabricated `cust_id` also breaks the insert because its FK points at the deleted `customers` table.
+- There is no customer identity left to spoof; the remaining risk is price tampering.
+- Separately, order inserts still fail because the SQL `orders.cust_id` is `NOT NULL` and its FK points at the deleted `customers` table.
 
-**Fix:** compute totals server-side; remove `cust_id` from the request and schema. See [P1-2](KNOWN_ISSUES.md#p1-2--the-client-controls-identity-and-money) and [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
+**Fix:** compute totals server-side; drop the `cust_id` column/FK from the schema. See [P1-2](KNOWN_ISSUES.md#p1-2--the-client-controls-the-order-total) and [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
 
 ### 3. Inventory is deducted twice and can go negative — ⚠️ still open (P1-6)
 
@@ -77,7 +78,7 @@ Also: `npm run lint` is broken — `next lint` was removed in Next.js 15.
 
 At review time the backend had renamed `ord_pay_meth` → `payment_method` and still returned `ord_id` / `cust_id`. The dashboard adapter still read `raw.ord_pay_meth`, so the Settlement column always showed "Cash". `validateBOM` read `(order as any).prod_ids`, which the backend never returns, so BOM validation always passed.
 
-**Kiosk impact:** `cust_id` is now legacy and being removed; guest orders have no customer block. The admin dashboard join (`customers!inner`) and `_format_orders_dto` still expect it, so the dashboard contract is broken until [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) is finished.
+**Kiosk impact:** `cust_id` is now legacy and being removed; guest orders have no customer block. The admin dashboard join (`customers!inner`) still targets the deleted table, so the dashboard query is broken until [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) is finished; `_format_orders_dto` no longer reads a customer block.
 
 **Fix:** one source of truth for the order shape (guest delivery/pickup fields included), remove `as any` casts, and typecheck so drift fails the build.
 
@@ -117,7 +118,7 @@ Zero test files on either side, no CI pipeline, and `alert()` is used for error 
 
 ### 12. Dead code and debug leftovers — partially open
 
-- `backend/app/api/endpoints/auth.py` is entirely commented out (~150 lines). It defines no `router`; the old customer provisioning survives only in comments, and `main.py:14` still imports `router` from it.
+- `backend/app/api/endpoints/auth.py` is entirely commented out (~150 lines). It defines no `router`; the old customer provisioning survives only in comments, and `main.py` no longer imports it.
 - `backend/app/service/customer_service.py` has been deleted; no dead customer service remains.
 - Commented-out blocks remain in `frontend/src/app/page.tsx`.
 - Confused comments remain in `backend/app/config.py` and `backend/app/api/deps.py`.

@@ -16,12 +16,12 @@ Work top to bottom. Each phase has a clear exit criterion; do not start the next
 
 - [ ] `app/repository/__init__.py:4` — delete `from .customer_repo import CustomerRepository`.
 - [ ] `app/repository/__init__.py:21` — remove `"CustomerRepository"` from `__all__`.
-- [ ] `app/main.py:7` — delete `from app.api.endpoints.customer import router as customer_router`.
-- [ ] `app/main.py:38` — delete `app.include_router(customer_router, prefix="/api")`.
+- [x] `app/main.py` — the customer router import and `include_router` are already removed.
 - [x] `app/api/deps.py` — `get_customer_repository` factory already removed.
 - [ ] `app/api/deps.py:8` — replace `from app.repository import *` with explicit imports.
 - [x] `app/service/customer_service.py` — already deleted.
-- [ ] `app/api/endpoints/auth.py` — the module is entirely commented out and defines no `router`. Either restore a minimal `router = APIRouter(prefix="/auth")` (with a staff-only `/auth/me`) or delete the `main.py:14` import and `main.py:49` `include_router`. Remove the commented customer handlers either way.
+- [x] `app/main.py` — the commented `/auth` import and registration no longer block startup.
+- [ ] `app/api/endpoints/auth.py` — still entirely commented out and defines no `router`. Rebuild a minimal staff-only router in Phase 2, or delete the module; remove the commented customer handlers either way.
 
 **Verify**
 
@@ -33,10 +33,10 @@ Expected: app imports; 57 registered route objects before removing the obsolete 
 
 ### 0.2 P0-6 — Remove `cust_id` from the order contract and query
 
-- [ ] `app/dto/order.py:10,31` — remove `cust_id` from `OrderBase` and `OrderUpdate`.
-- [ ] `app/schema/orders.py` — remove `cust_id` from `CreateOrderRequest`, delete `RawCustomer` and `CustomerTarget`, and drop the `customers` key from `RawOrder`.
-- [ ] `app/repository/orders_repo.py:41–42` — replace `customers!inner (...)` with guest fulfillment fields (or remove the join).
-- [ ] `app/service/order_service.py` — stop passing `cust_id` into `OrderCreate`; `_format_orders_dto` must stop reading `row.get("customers")`.
+- [x] `app/dto/order.py` — `cust_id` removed from `OrderBase` and `OrderUpdate`.
+- [x] `app/schema/orders.py` — `cust_id` removed from `CreateOrderRequest`; `RawCustomer` and `CustomerTarget` deleted; `customers` key dropped from `RawOrder`.
+- [ ] `app/repository/orders_repo.py:36–41` — replace `customers!inner (...)` with guest fulfillment fields (or remove the join).
+- [x] `app/service/order_service.py` — `cust_id` no longer passed into `OrderCreate`; `_format_orders_dto` no longer reads a customer block.
 - [ ] `app/db/07_orders.sql:13,24–26` — drop `cust_id` and `fk_customer_id`.
 - [ ] `scripts/sample_data.sql:1–2,42–43` — remove the `customers` insert and `orders.cust_id` (see 1.6).
 - [ ] Do **not** add `gen_random_uuid()` as a fallback. `staff.staff_id` mirrors Supabase Auth `auth.users.id`; guests have no id at all.
@@ -50,8 +50,8 @@ Expected: app imports; 57 registered route objects before removing the obsolete 
 ### 0.3 P0-6 — Remove the obsolete ownership guard and route
 
 - [ ] `app/api/auth.py` — delete `verify_ownership`; do not replace it with a `cust_id` comparison.
-- [ ] `app/api/endpoints/orders.py` — delete `GET /orders/customer/{customer_id}` and its `get_orders_by_customer` repository call.
-- [ ] `app/repository/orders_repo.py` — delete `get_orders_by_customer`.
+- [ ] `app/api/endpoints/orders.py` — delete the stacked `GET /orders/customer/{customer_id}` decorator; the handler is `update_order` and has no customer query.
+- [x] `app/repository/orders_repo.py` — `get_orders_by_customer` already deleted.
 - [ ] `app/api/endpoints/orders.py` — remove `Depends(verify_ownership)` from `PUT`, `DELETE`, and `/bill`; make those admin-only in Phase 2.
 - [ ] Keep `GET /orders/{order_id}` public for now, but treat it as an open issue until it requires an order code.
 
@@ -101,7 +101,7 @@ Expected: app imports; 57 registered route objects before removing the obsolete 
 - [ ] `CartBase.cart_quan` → `gt=0`.
 - [ ] `DeliveryCreate` / `PickUpCreate` keep `fulfillment_id: int` (already added).
 - [ ] `CreateOrderRequest` rename `ord_pay_meth` → `payment_method`, `ord_f_type` → `fulfillment_type`.
-- [ ] `CreateOrderRequest` drops `cust_id` and `total_amount` (Phase 2 / P1-2).
+- [x] `CreateOrderRequest` already dropped `cust_id`; still needs `total_amount` removed (Phase 2 / P1-2).
 - [ ] `ProductCreate` add `prod_id` **or** rely on identity (preferred).
 - [ ] Confirm guest contact fields exist on `delivery` / `pick_up`.
 
@@ -379,8 +379,8 @@ Add `dependencies=[Depends(...)]` to every staff router:
 
 | PR | Scope | Depends on |
 |---|---|---|
-| 1 | P0-6 import cleanup (`repository/__init__.py`, `main.py`, `deps.py` star import, `auth.py`; `customer_service.py` already deleted) — app boots | — |
-| 2 | P0-6 data cleanup (`cust_id` out of DTOs/schema, `customers!inner` join, `07_orders.sql`, seed) | 1 |
+| 1 | P0-6 import cleanup (`repository/__init__.py`, `deps.py` star import; `main.py` customer router and `customer_service.py` already cleaned) — app boots | — |
+| 2 | P0-6 data cleanup (`customers!inner` join, `07_orders.sql`, seed; DTOs/schema already clean) | 1 |
 | 3 | Delete `verify_ownership` + legacy `/orders/customer/{id}`; admin-only mutations | 2 |
 | 4 | P1-1 router guards + staff-only `/auth` | 1 |
 | 5 | P1-11 guest order code/token lookup | 3 |

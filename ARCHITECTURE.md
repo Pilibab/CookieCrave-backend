@@ -50,7 +50,7 @@ flowchart TB
 - All persistence goes through Supabase PostgREST (`supabase-py`), except schema initialization which uses `psycopg2` + `DIRECT_URL`.
 - There is no ORM, no Alembic, no background worker, and no cache layer.
 
-> **Migration state:** customer accounts are removed, but the codebase still carries `cust_id` through `orders`, `CreateOrderRequest`, `OrderCreate`, the PostgREST join in `orders_repo`, and SQL. Startup currently fails on the stale customer imports. See [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
+> **Migration state:** customer accounts are removed, but the codebase still carries `cust_id` in the SQL `orders` table, the admin PostgREST join in `orders_repo`, and the obsolete `verify_ownership` guard. Startup currently fails on the stale repository import. See [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
 
 ---
 
@@ -152,7 +152,7 @@ sequenceDiagram
     M-->>U: app ready
 ```
 
-> **Current failure points:** `app/main.py:4` imports `admin`, which imports `app.api.auth`, which imports `app.repository`, whose `__init__.py:4` still imports the **deleted** `customer_repo` → `ModuleNotFoundError`. Next, `app/main.py:7` imports the deleted `customer` endpoint, then `app/main.py:14` imports `router` from the fully commented-out `auth.py` → `ImportError`. Startup never reaches routing. See [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
+> **Current failure point:** `app/main.py:4` imports `admin`, which imports `app.api.auth`, which imports `app.repository`, whose `__init__.py:4` still imports the **deleted** `customer_repo` → `ModuleNotFoundError`. `main.py` no longer imports the customer router or the commented-out `/auth` module, so this is the only customer-related startup failure. Startup never reaches routing. See [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
 
 ---
 
@@ -170,9 +170,9 @@ sequenceDiagram
 |---|---|---|
 | `app/api/auth.py` | — | `get_current_user`, `require_admin`, `verify_ownership`; JWKS client is created at import time |
 | `app/api/deps.py` | — | `get_supabase`, `get_staff_repository`, `get_order_repository`, `get_order_service`; the dead customer factory is gone, but `from app.repository import *` still pulls the broken package |
-| `app/api/endpoints/auth.py` | `/auth` | **Entire module commented out — no `router` object.** `main.py:14` imports `router`, so it fails after the customer import is removed. Zero active routes. |
+| `app/api/endpoints/auth.py` | `/auth` | **Entire module commented out — no `router` object.** Not imported by `main.py`; zero active routes. |
 | `app/api/endpoints/admin.py` | — | `POST /admin/invite-staff`; uses service-role client |
-| ~~`app/api/endpoints/customer.py`~~ | ~~`/customers`~~ | **Deleted** with the kiosk pivot; still imported by `app/main.py:7` |
+| ~~`app/api/endpoints/customer.py`~~ | ~~`/customers`~~ | **Deleted** with the kiosk pivot; import/registration removed from `main.py` |
 | `app/api/endpoints/products.py` | `/products` | CRUD + live BOM availability |
 | `app/api/endpoints/orders.py` | `/orders` | Create/list/get/update/delete/bill/admin details; includes guest routes and a legacy per-customer route |
 | `app/api/endpoints/cart.py` | `/cart` | Add/list/by-order/bulk/remove |
@@ -193,7 +193,7 @@ Active models live in **`app/dto/`**; `app/model/` no longer exists.
 | `app/dto/products.py` | `ProductBase`, `ProductCreate`, `Product`, `ProductUpdate` |
 | `app/dto/inventory.py` | `UnitType`, `InventoryBase`, `InventoryCreate`, `Inventory`, `InventoryUpdate` |
 | `app/dto/bom.py` | `BomBase`, `Bom`, `BomComponentCreate`, `BomBulkCreate`, `BomUpdate`, `BomCreate` |
-| `app/dto/order.py` | `OrderBase`, `OrderCreate`, `Order`, `OrderUpdate` — still carries `cust_id` |
+| `app/dto/order.py` | `OrderBase`, `OrderCreate`, `Order`, `OrderUpdate` — `cust_id` removed in the December cleanup |
 | `app/dto/cart.py` | `CartBase`, `Cart`, `CartCreate`, `CartUpdate` |
 | `app/dto/fullfillement.py` | `Fulfillment*`, `Delivery*`, `PickUp*` |
 | `app/dto/gcash.py` | `GCashPaymentCreate`, `GCashPayment`, `GCashPaymentUpdate` |
@@ -201,7 +201,7 @@ Active models live in **`app/dto/`**; `app/model/` no longer exists.
 | `app/dto/staff.py` | `StaffBase`, `Staff`, `StaffCreate`, `StaffUpdate` |
 | `app/dto/report.py` | `WeeklySummary`; `OrderStatus` now lives in `app/dto/enums.py` |
 | `app/dto/enums.py` | `OrderStatus` |
-| `app/schema/orders.py` | `Raw*` TypedDicts (still includes `RawCustomer`), `OrderResponse`, `CustomerTarget`, `CreateOrderRequest` |
+| `app/schema/orders.py` | `Raw*` TypedDicts, `OrderResponse`, `CreateOrderRequest` (customer shapes removed) |
 | ~~`app/dto/customer.py`~~ | **Deleted** — `CustomerBase`, `CustomerCreate`, `CustomerUpdate`, `Customer` no longer exist |
 
 ### 4.4 Services
@@ -323,9 +323,9 @@ See [AUTH.md](AUTH.md) for the full flow. Summary:
 |---|---|---|
 | Auth is opt-in per route | Only 10 of 57 remaining routes declare a dependency; 4 of those use `verify_ownership` | Most data is publicly readable/writable |
 | Business rules in routers | `products.py` computes availability inline; `inventory.py` calls `adjust_stock` directly | Rules are hard to reuse and test |
-| Client-owned money/identity | `CreateOrderRequest` still accepts `cust_id` and `total_amount` | Price/identity tampering; guest orders have no real `cust_id` |
+| Client-owned money | `CreateOrderRequest` still accepts `total_amount`; `OrderService` copies it | Price tampering; totals are never recomputed |
 | Non-transactional writes | `OrderService.create_order` | Orphaned fulfillment/order/cart/payment rows |
-| Incomplete kiosk migration | `customers` references in `repository/__init__.py`, `main.py`, `orders_repo.py`, `schema/orders.py`, SQL; `deps.py` still star-imports the broken package | App does not boot; order joins and inserts target a missing table |
+| Incomplete kiosk migration | `customers` references in `repository/__init__.py`, `orders_repo.py`, and SQL; `deps.py` still star-imports the broken package | App does not boot; admin join and order inserts target a missing table |
 | Schema drift | status enums, rider type, sample data | Runtime 400/500s and silent wrong behavior |
 | Residual DI debt | `deps.py` star-imports the repository package | Import chain fails with a confusing name error |
 | No pagination except admin view | `GET /orders`, `/inventory`, etc. return everything | Performance cliff as data grows |
@@ -351,13 +351,13 @@ flowchart TD
 Key changes:
 
 1. **Router-level auth.** Add `dependencies=[Depends(get_current_user)]` to every staff router; keep catalog reads and guest order creation/lookup explicitly public. Remove the legacy order-ownership dependency.
-2. **Server-derived money, no customer identity.** Guests submit contact/schedule details on `delivery` / `pickup`; `total_amount` is computed from cart + product prices inside a transaction. Drop `cust_id` from `CreateOrderRequest`, `OrderCreate`, and `orders`.
+2. **Server-derived money, no customer identity.** Guests submit contact/schedule details on `delivery` / `pickup`; `total_amount` is computed from cart + product prices inside a transaction. Drop the legacy `cust_id` column/FK from `orders`; it is already gone from the DTOs and schemas.
 3. **Single transactional RPC** for order creation (`fulfillment → order → cart → payment`).
 4. **One source of truth for contracts.** Align Pydantic models, SQL, and frontend types; generate or share an OpenAPI client.
 5. **Idempotent inventory.** Deduct once on a specific status transition, check sufficiency, never go negative.
 6. **Centralized DI** in `deps.py`; remove per-router factories and replace the repository star import with explicit imports.
 7. **Observability.** Structured logs, no token printing, request IDs, health endpoint.
-8. **Finish the kiosk pivot.** `customer_service.py` is already deleted; remove `customer` imports from `main.py` and `repository/__init__.py`, remove `cust_id` from the schema and the admin PostgREST join, and rework `verify_ownership` into a guest-safe lookup (order code / contact verification) or remove it.
+8. **Finish the kiosk pivot.** The customer service, customer router import, and `/auth` registration are already gone; remove the `CustomerRepository` re-export from `repository/__init__.py`, drop `cust_id` from the SQL schema and the admin PostgREST join, and rework `verify_ownership` into a guest-safe lookup (order code / contact verification) or remove it.
 
 ---
 

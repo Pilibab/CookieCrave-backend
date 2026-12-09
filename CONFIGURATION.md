@@ -299,7 +299,7 @@ mypy
 | `FileNotFoundError: .env file not found at expected path` | `.env` missing | Copy `.env.example` → `.env` at backend root |
 | `ValidationError` for `SUPABASE_KEY` / `SUPABASE_KEY_ADMIN` | Example uses `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` | Rename to the config names |
 | `ModuleNotFoundError: No module named 'app.repository.customer_repo'` | `repository/__init__.py` still imports the deleted customer repository | [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) |
-| `ModuleNotFoundError: No module named 'app.api.endpoints.customer'` | `main.py` still imports the deleted customer router | Remove the import + `include_router` |
+| `ImportError: cannot import name 'router' from 'app.api.endpoints.auth'` | Only if the commented `/auth` import/registration in `main.py` is re-enabled; the module defines no `router` | Restore a minimal staff-only router or keep it disabled |
 | `relation "STAFF" does not exist` | Uppercase quoted identifiers | Use lowercase `staff` |
 | `new row violates check constraint "chk_current_stock"` | Over-deduction | Add sufficiency check; don't allow negative |
 | `permission denied for table …` | RLS enabled without policy | Add policy or use service client |
@@ -312,7 +312,7 @@ mypy
 
 ## 11. Production checklist
 
-- [ ] Fix startup blockers; `import app.main` succeeds and no customer import remains.
+- [ ] Fix the remaining startup blocker (the `CustomerRepository` import); `import app.main` succeeds and no customer import remains.
 - [ ] Replace `.env.example` with the real variable names.
 - [ ] Add the production frontend origin to CORS.
 - [ ] Enable RLS on all 11 tables (no `customers`) and test with the anon key.

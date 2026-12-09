@@ -13,10 +13,12 @@ python -m compileall -q app scripts   → COMPILE OK
 python -c "import app.main"           → ModuleNotFoundError: No module named
                                         'app.repository.customer_repo'
                                         at app/repository/__init__.py:4
+same import with customer_repo stubbed → IMPORT OK; 57 application routes
 .env key names                        → SUPABASE_KEY / SUPABASE_KEY_ADMIN present
 .env.example key names                → SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY (mismatch)
 FastAPI dependencies=Depends(...)     → fixed (all four sites now pass a list)
 Static route count                    → 57 routes; 10 declare a guard; 0 reachable
+                                        without the customer_repo stub
 ```
 
 > **Kiosk pivot:** customer accounts were removed. The `customer` endpoint, `Customer*` DTOs, and `CustomerRepository` are deleted, but the removal is incomplete and currently blocks startup. That work is tracked as [P0-6](#p0-6--customer-removal-is-incomplete). Customer-account-specific issues that no longer apply are listed under [🪦 Obsolete](#-obsolete).
@@ -59,26 +61,31 @@ except Exception:
 
 ### P0-6 — Customer removal is incomplete
 
-**Severity:** 🔴 Critical · **Status:** Open
+**Severity:** 🔴 Critical · **Status:** Open (partially resolved)
 
-The kiosk pivot deleted the customer feature, but stale references still prevent startup and leave the order flow pointed at a missing table.
+The kiosk pivot deleted the customer feature. The application-layer identity cleanup is mostly done, but the repository package still imports the deleted customer repository, and the order SQL/query layer still points at the missing `customers` table.
 
-**Evidence**
+**Remaining**
 
 | Location | Problem |
 |---|---|
 | `app/repository/__init__.py:4` | `from .customer_repo import CustomerRepository` → **first import failure** |
 | `app/repository/__init__.py:21` | `"CustomerRepository"` still in `__all__` |
-| `app/main.py:7` | Imports deleted `app.api.endpoints.customer`; `include_router` also remains |
-| `app/api/deps.py:8` | `from app.repository import *` still triggers the broken package import; the dead `get_customer_repository` factory has been removed |
-| `app/api/endpoints/auth.py` | The whole module is commented out, including `router = APIRouter(...)`; `main.py:14` imports `router` and fails once the customer import is fixed |
+| `app/api/deps.py:8` | `from app.repository import *` still triggers the broken package import |
+| `app/api/auth.py:105-118` | `verify_ownership` still compares `orders.cust_id` to the JWT `sub` |
+| `app/api/endpoints/orders.py:10,70-75` | Still imports `verify_ownership`; the legacy `GET /orders/customer/{customer_id}` decorator is stacked onto `update_order` and has no handler |
+| `app/api/endpoints/orders.py:82,112,123` | `PUT`, `/bill`, and `DELETE` still depend on `verify_ownership` |
+| `app/repository/orders_repo.py:36-41` | Admin join still uses `customers!inner` and selects `cust_*` fields |
 | `app/db/07_orders.sql:13,24-26` | `orders.cust_id` is `NOT NULL` with `fk_customer_id → customers(cust_id)` |
-| `app/repository/orders_repo.py:41-42` | Admin join uses `customers!inner` |
-| `app/schema/orders.py:13-17,42-45,60,64` | `RawCustomer`, `CustomerTarget`, `customer` block, `cust_id` |
-| `app/dto/order.py:10,31` | `OrderBase.cust_id` / `OrderUpdate.cust_id` |
 | `scripts/sample_data.sql:1-2,42-43` | Seeds the deleted `customers` table and `orders.cust_id` |
+| `app/repository/cart_repo.py:12` | `pk_field="cust_id"` on a table with no such column (also P2-6) |
 
-**Already cleaned up:** `app/service/customer_service.py` was deleted, and the `get_customer_repository` factory was removed from `deps.py`. The remaining `deps.py` blocker is its `from app.repository import *` line.
+**Completed in the December cleanup**
+- `app/main.py` no longer imports or registers the customer router; the dead `/auth` import and registration are commented out.
+- `app/dto/order.py` and `app/schema/orders.py` no longer contain `cust_id`; `RawCustomer` and `CustomerTarget` are gone.
+- `OrderService.create_order` no longer reads or writes `cust_id`; `_format_orders_dto` no longer reads a `customer` block.
+- `OrderRepository.get_orders_by_customer` is gone.
+- `app/service/customer_service.py` is deleted; `get_customer_repository` is gone from `deps.py`.
 
 **Current startup chain (verified):**
 
@@ -86,25 +93,28 @@ The kiosk pivot deleted the customer feature, but stale references still prevent
 app.main
 └── app.api.endpoints.admin
     └── app.api.auth
-        └── app.repository.__init__:4
-            └── .customer_repo  →  ModuleNotFoundError
+        └── app.api.deps
+            └── app.repository.__init__:4
+                └── .customer_repo  →  ModuleNotFoundError
 ```
 
-After that line is removed, the next failure is `app/main.py:7` importing the deleted customer router. After that, `app/main.py:14` imports `router` from `app/api/endpoints/auth.py`, but the whole auth module — including `router = APIRouter(...)` — is commented out, so the import fails. The old `app/dto/report.py` bare-import bug ([P0-5](#p0-5--appdtoreportpy-imports-the-nonexistent-top-level-dto-package)) is already fixed.
+This is now the **only** customer-related startup failure: `main.py` no longer imports the customer router, and it no longer imports or registers the commented-out `/auth` module. The old `app/dto/report.py` bare-import bug ([P0-5](#p0-5--appdtoreportpy-imports-the-nonexistent-top-level-dto-package)) is fixed.
 
-**Impact:** app cannot boot; order inserts fail because `orders.cust_id` references a table that no longer exists; the admin dashboard join cannot resolve; guest orders still require a customer id they cannot have.
+**Verification (Dec 9):** pre-loading a stub for `app.repository.customer_repo` lets `import app.main` succeed and registers **57 application routes** (61 including FastAPI's four docs routes). Removing the two `repository/__init__.py` lines is therefore enough to boot the app; replacing the `deps.py` star import is still the right cleanup. The SQL/join/guard work below is still required before P0-6 can close.
+
+**Impact:** app cannot boot because of the repository import; order inserts still fail because the SQL `orders.cust_id` column is `NOT NULL` and its FK references a table that no longer exists; the admin dashboard join cannot resolve; the legacy order-ownership routes can never pass for guests.
 
 **Fix**
 1. Remove `CustomerRepository` from `repository/__init__.py` (import + `__all__`); replace `deps.py`'s `from app.repository import *` with explicit imports.
-2. Remove the customer import/router from `main.py`.
-3. Confirm `app/service/customer_service.py` stays deleted and nothing imports it.
-4. Restore a minimal `router = APIRouter(prefix="/auth")` in `auth.py`, or delete the module import/registration from `main.py`; remove the commented customer handlers either way.
-5. Drop `fk_customer_id` and `cust_id` from `orders` SQL (back up/backfill first).
-6. Replace `customers!inner` and the customer DTO block with delivery/pickup contact fields, or omit guest identity.
-7. Remove `cust_id` from `OrderBase`, `OrderCreate`, `OrderUpdate`, and `CreateOrderRequest`.
-8. Rewrite `scripts/sample_data.sql` without `customers`.
+2. Delete `verify_ownership` from `app/api/auth.py`; delete the legacy `GET /orders/customer/{customer_id}` route and its stacked decorator.
+3. Remove `Depends(verify_ownership)` from `PUT`, `DELETE`, and `/bill`; make them admin-only in Phase 2.
+4. Replace `customers!inner` in `orders_repo.py` with guest fulfillment fields, or remove the join.
+5. Drop `fk_customer_id` and `cust_id` from the `orders` SQL (back up/backfill first).
+6. Rewrite `scripts/sample_data.sql` without `customers`.
+7. Fix `CartRepository`'s `pk_field` (P2-6).
+8. Confirm no `customer`/`cust_id` matches remain under `app/` except comments/history.
 
-**Acceptance:** `python -c "import app.main"` advances past all customer references; a fresh `07_orders.sql` creates cleanly; a guest order inserts with no `cust_id`; no `customer`/`cust_id` matches remain under `app/` except historical documentation.
+**Acceptance:** `python -c "import app.main"` succeeds; a fresh `07_orders.sql` creates cleanly; a guest order inserts with no `cust_id`; no `customer`/`cust_id` matches remain under `app/` except historical comments.
 
 ---
 
@@ -147,24 +157,23 @@ Use `require_admin` for operational routers. Keep product reads and guest order 
 
 ---
 
-### P1-2 — The client controls identity and money
+### P1-2 — The client controls the order total
 
 **Severity:** 🟠 High · **Status:** Open
 
 **Evidence**
-- `app/schema/orders.py:62–63` — `cust_id: UUID` and `total_amount: Decimal` in the request body.
-- `app/service/order_service.py:94–99` — both are passed straight into `OrderCreate`.
-- `app/api/endpoints/orders.py:20–37` — no auth dependency.
+- `app/schema/orders.py:50` — `total_amount: float` is still required in `CreateOrderRequest`; `cust_id` has been removed.
+- `app/service/order_service.py:80,99` — the client total is copied into `OrderCreate` and the GCash payment without recomputation.
+- `app/api/endpoints/orders.py:19–37` — `POST /orders` has no auth dependency (intended for guests).
 
-**Impact:** anyone can place an order with a fabricated `cust_id` and set the total to ₱0.01. GCash amount copies the same value. Since the customer table is gone, the fabricated id also makes the insert fail — but the trust problem remains.
+**Impact:** anyone can place an order and set the total to ₱0.01; the GCash amount copies the same value. The identity half of this issue is fixed, but the money half remains.
 
 **Fix**
-1. Remove `cust_id` from the guest request; there is no customer identity to derive.
-2. Compute `total_amount` from cart lines × current product prices inside the transaction.
-3. Ignore/reject any client-supplied total.
-4. Validate `prod_ids` exist and are available.
+1. Compute `total_amount` from cart lines × current product prices inside the transaction.
+2. Ignore/reject any client-supplied total.
+3. Validate `prod_ids` exist and are available.
 
-**Acceptance:** a guest order body without `cust_id` succeeds; posting `total_amount: 0.01` still charges the correct total.
+**Acceptance:** posting `total_amount: 0.01` still stores/charges the correct server-computed total.
 
 ---
 

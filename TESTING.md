@@ -16,7 +16,7 @@
 | Tests | `pytest` | ⚠️ No tests, no pytest config |
 | CI | `.github/workflows` | ❌ Absent |
 
-The first test must be an import smoke test; it will stay red until [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) is finished. After that import is removed, `app/main.py:7` still imports the deleted customer router. The old report-DTO import error (P0-5) is fixed.
+The first test must be an import smoke test; it will stay red until [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) is finished. The only remaining customer-related startup failure is the `customer_repo` import; `main.py` no longer imports the customer router or the commented-out `/auth` module. The old report-DTO import error (P0-5) is fixed.
 
 ---
 
@@ -225,7 +225,7 @@ PUBLIC = {
 |---|---|
 | `POST /orders` with no token | 201 |
 | `POST /orders` with a valid guest contact payload | delivery/pickup row created |
-| `POST /orders` with `cust_id` in the body | ignored/rejected (after P0-6) |
+| `POST /orders` with an extra `cust_id` field | ignored (not modelled in `CreateOrderRequest`) |
 | `POST /orders` with `total_amount: 0.01` | server total wins |
 | `POST /orders` with an unavailable product | 409 |
 | `POST /orders` GCash without reference | 400, no rows |
@@ -358,7 +358,6 @@ class FakeOrderRepo:
     def get_by_id(self, order_id):
         return Order(
             ord_id=1,
-            cust_id="00000000-0000-0000-0000-000000000001",  # remove with P0-6
             total_amount=0, payment_method="Cash", order_status="Pending",
             ord_time="2026-12-03T10:00:00",
         )
@@ -382,7 +381,7 @@ def test_bill_math():
     assert bill.items[0].subtotal == 90.0
 ```
 
-> `cust_id` is required by the current `Order` model; drop it from this fixture once P0-6 removes the field.
+> `Order` no longer has a `cust_id` field; the fixture matches the current model.
 
 ### `SupplyChainService.update_availability`
 

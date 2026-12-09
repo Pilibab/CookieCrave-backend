@@ -33,7 +33,7 @@ sequenceDiagram
 
 **Current state**
 
-- `GET /api/auth/me` does **not exist**; the entire module — including `router = APIRouter(...)` — is commented out, so it exports no routes and `main.py:14` fails to import `router` after the customer import is removed.
+- `GET /api/auth/me` does **not exist**; the entire module — including `router = APIRouter(...)` — is commented out, so it exports no routes. `main.py` no longer imports it; re-enabling that import would fail until a real router is restored.
 - `require_admin` looks up `staff` by **email**; it never provisions a customer row.
 - Customer sign-in, lazy customer creation, and the `customers` table are gone. Guest identity is per order.
 
@@ -115,15 +115,15 @@ sequenceDiagram
     participant GR as GCashRepository
     participant DB as PostgreSQL
 
-    FE->>API: {cust_id, total_amount, ord_pay_meth, ord_f_type, prod_ids, reference_no}
-    Note over FE,API: No token. cust_id is a kiosk leftover, not an identity.
+    FE->>API: {total_amount, ord_pay_meth, ord_f_type, prod_ids, reference_no}
+    Note over FE,API: No token, no cust_id. total_amount is still client-supplied.
     API->>OS: create_order(payload)
     OS->>FR: insert fulfillment(type)
     FR->>DB: insert
     DB-->>FR: fulfillment_id
-    OS->>OR: insert order(cust_id, total_amount, payment_method, fulfillment_id)
+    OS->>OR: insert order(total_amount, payment_method, fulfillment_id)
     OR->>DB: insert
-    alt insert fails (cust_id FK → deleted customers)
+    alt insert fails (cust_id NOT NULL / FK → deleted customers)
         DB-->>OS: error
         OS-->>API: {status: "Failed"}
         Note over DB: fulfillment row remains (orphan)
@@ -145,14 +145,14 @@ sequenceDiagram
 
 **Writes:** `fulfillment` → `orders` → `cart[]` → optional `gcash_payments`.
 
-**Trust boundary:** everything in the request is client-controlled. The server validates shapes, not truth. `cust_id` and `total_amount` are both accepted from the client; the first has no guest meaning and the second can be tampered with.
+**Trust boundary:** everything in the request is client-controlled. The server validates shapes, not truth. `cust_id` is gone, but `total_amount` is still accepted from the client and can be tampered with.
 
 **Failure matrix**
 
 | Step fails | Rows left behind |
 |---|---|
 | Fulfillment insert | none |
-| Order insert (customer FK missing) | orphan `fulfillment` |
+| Order insert (`cust_id NOT NULL` / dangling FK) | orphan `fulfillment` |
 | Cart insert (one product) | orphan `fulfillment` + `orders`, partial cart |
 | GCash missing reference | orphan `fulfillment` + `orders` + full cart |
 | GCash insert | orphan `fulfillment` + `orders` + cart |
@@ -305,7 +305,7 @@ stateDiagram-v2
 
 **Current code**
 - `POST /orders` always creates `Pending`.
-- `PUT /orders/{id}` accepts any `OrderUpdate` value, including transitions the diagram forbids (e.g., `Completed → Pending`) and `cust_id`/`total_amount` changes. In practice the legacy `verify_ownership` guard always rejects guests and admins, so the route is unusable.
+- `PUT /orders/{id}` accepts any `OrderUpdate` value, including transitions the diagram forbids (e.g., `Completed → Pending`) and `total_amount` changes. In practice the legacy `verify_ownership` guard always rejects guests and admins, so the route is unusable.
 - No endpoint records who changed the status or when.
 - No side effects on transition (no stock deduction, no `ord_fulfillment_time` set).
 - `OrderStatus` matches the five DB values. A dead `order_status_transitions` Literal still lists `Confirmed`, `Baking`, and `For Pickup`, but nothing imports it.

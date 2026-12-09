@@ -495,7 +495,7 @@ Because almost every FK is restrictive, `DELETE` endpoints for products, riders,
 | D1 | Order total | `total_amount` **is present** | `Order.total_amount`, repo select, report revenue | ✅ Resolved — column exists |
 | D2 | Order status values | 5 enum values | `OrderStatus` matches 5; dead `order_status_transitions` Literal still lists 7 | No runtime effect while unused; delete the dead literal |
 | D3 | Product id generation | `int` PK, no default | `ProductCreate` has no `prod_id` | `POST /products` fails |
-| D4 | Customer id | Table deleted | `cust_id` still in orders/DTOs/repo | Kiosk cleanup pending [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) |
+| D4 | Customer id | Table deleted | `cust_id` still in the `orders` SQL and the admin join | Kiosk cleanup pending [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) |
 | D5 | Staff id | `uuid` PK, no default | `StaffCreate` lacks `staff_id` | Generic create cannot insert staff |
 | D6 | Rider id type | `int` | `RiderCreate.rider_id: str` | Contract mismatch |
 | D7 | Cart key | no `cust_id` | `CartRepository(pk_field="cust_id")` | Base CRUD broken |
@@ -506,8 +506,8 @@ Because almost every FK is restrictive, `DELETE` endpoints for products, riders,
 | D12 | Sample data | new schema | old `customers`/`ord_pay_meth`/`ord_f_type`/`invoices` | Seed script fails |
 | D13 | Fulfillment details | `delivery`/`pick_up` require rows | order service creates only `fulfillment` | Incomplete delivery/pickup data |
 | D14 | Order customer FK | `customers` deleted | `orders.cust_id` FK + `NOT NULL` | `07_orders.sql` and order inserts fail |
-| D15 | Guest identity | no customer identity | `OrderBase.cust_id` required; `CreateOrderRequest.cust_id` required | Guest order cannot be modeled cleanly |
-| D16 | Admin order join | no `customers` table | `orders_repo` uses `customers!inner`; formatter reads a `customer` block | Admin dashboard query fails |
+| D15 | Guest identity | no customer identity | SQL `orders.cust_id` is `NOT NULL`; the app no longer sends it | Order inserts fail until the column is dropped |
+| D16 | Admin order join | no `customers` table | `orders_repo` uses `customers!inner`; the formatter ignores the join | Admin dashboard query fails |
 
 ---
 
@@ -532,8 +532,8 @@ alter table orders drop constraint if exists fk_customer_id;
 alter table orders drop column if exists cust_id;
 -- If data must be preserved, backfill guest contact details into delivery/pick_up first.
 -- Do NOT add a gen_random_uuid() default: staff ids must mirror Supabase Auth user ids.
--- Then remove cust_id from OrderBase/OrderCreate/OrderUpdate/CreateOrderRequest
--- and replace the customers!inner join + customer DTO block with delivery/pickup fields.
+-- Python DTOs/schemas already omit cust_id.
+-- Replace the customers!inner join with delivery/pickup fields (the formatter ignores it today).
 
 -- D7/D8: give cart a real key
 alter table cart add column if not exists cart_id bigserial primary key; -- or:

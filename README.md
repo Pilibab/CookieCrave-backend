@@ -2,7 +2,7 @@
 
 **A FastAPI + Supabase backend for a cookie bakery: kiosk ordering, catalog, cart, payments, fulfillment, inventory, riders, and reporting.**
 
-> **Kiosk pivot (December 2026): customer accounts are being removed.** Ordering is guest/kiosk-style: no customer sign-in, no customer profile, no `customers` table. Only staff/admin authenticate. The `customer` endpoint, `Customer*` DTOs, and `CustomerRepository` have been **deleted**, but the removal is **incomplete** — dangling `cust_id` and `customers` references still break startup and the SQL schema. See [Known Issues](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) and [Fix Plan](FIX_PLAN.md#01-p0-6--remove-the-dead-customer-imports-and-router).
+> **Kiosk pivot (December 2026): customer accounts are being removed.** Ordering is guest/kiosk-style: no customer sign-in, no customer profile, no `customers` table. Only staff/admin authenticate. The `customer` endpoint, `Customer*` DTOs, and `CustomerRepository` have been **deleted**, but the removal is **incomplete** — dangling `customers`/`cust_id` references still break the repository import and the SQL schema. See [Known Issues](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete) and [Fix Plan](FIX_PLAN.md#01-p0-6--remove-the-dead-customer-imports-and-router).
 
 > **Status: 🚧 mid-refactor — the app currently fails at import.** The deleted `CustomerRepository` is still imported by `app/repository/__init__.py`. See [Known Issues](KNOWN_ISSUES.md) for the open P0 blockers and [Fix Plan](FIX_PLAN.md) for the ordered repair path. Everything in this documentation describes the code **as it exists today**, including the broken parts.
 
@@ -136,7 +136,7 @@ uvicorn app.main:app --reload --port 8000
 - Swagger UI: <http://localhost:8000/docs>
 - ReDoc: <http://localhost:8000/redoc>
 
-> **Current reality:** step 6 fails with `ModuleNotFoundError: No module named 'app.repository.customer_repo'` — `app/repository/__init__.py` still imports the deleted customer repository. After that, `main.py` imports the deleted customer router, then `main.py:14` imports a nonexistent `router` from the fully commented-out `auth.py`. Fix [P0-6](FIX_PLAN.md#01-p0-6--remove-the-dead-customer-imports-and-router) first.
+> **Current reality:** step 6 fails with `ModuleNotFoundError: No module named 'app.repository.customer_repo'` — `app/repository/__init__.py` still imports the deleted customer repository (and `deps.py` reaches it through `from app.repository import *`). That is now the only customer-related startup blocker: `main.py` no longer imports the customer router or the commented-out `/auth` module. Fix [P0-6](FIX_PLAN.md#01-p0-6--remove-the-dead-customer-imports-and-router) first.
 
 ### 7. Optional: load sample data
 
@@ -225,7 +225,7 @@ Base path: `/api` (except `GET /`).
 
 | Router | Routes | Auth today | Purpose |
 |---|---:|---|---|
-| `/auth` | 0 | — | Router still registered, but every route is commented out |
+| `/auth` | 0 | — | Module fully commented out; not registered in `main.py` |
 | `/products` | 5 | Public reads, admin writes | Catalog + live availability |
 | `/orders` | 8 | Admin list/details; public get/create; legacy `verify_ownership` elsewhere | Create, list, update, bill, admin view |
 | `/cart` | 5 | **Open** | Order line items |
@@ -319,8 +319,7 @@ See **[TESTING.md](TESTING.md)**.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `ModuleNotFoundError: No module named 'app.repository.customer_repo'` | `repository/__init__.py` still imports the deleted customer repository | [P0-6](FIX_PLAN.md#01-p0-6--remove-the-dead-customer-imports-and-router) |
-| `ModuleNotFoundError: No module named 'app.api.endpoints.customer'` | `main.py` still imports the deleted customer router | Remove the import + `include_router` |
-| `ImportError: cannot import name 'router' from 'app.api.endpoints.auth'` | `auth.py` is fully commented out and defines no `router` | Restore a minimal `router` or remove the import + `include_router` |
+| `ImportError: cannot import name 'router' from 'app.api.endpoints.auth'` | Only if the commented `/auth` import/registration in `main.py` is re-enabled; the module defines no `router` | Restore a minimal staff-only router or keep it disabled |
 | `FileNotFoundError: .env file not found` | `.env` missing at backend root | Copy `.env.example` → `.env` |
 | `ValidationError` for `SUPABASE_KEY` / `SUPABASE_KEY_ADMIN` | `.env.example` key names don't match config | Rename keys per [CONFIGURATION.md](CONFIGURATION.md#3-environment-variable-contract) |
 | Admin routes always 403 | `require_admin` reads `staff` with the anon client and/or role is `manager` | Use service client + allow intended roles |
@@ -338,7 +337,7 @@ See **[TESTING.md](TESTING.md)**.
 | App boots | ❌ No |
 | OpenAPI docs | ❌ Unreachable |
 | Auth coverage | 🔴 10 of 57 remaining routes declare a guard (app does not boot) |
-| Kiosk migration | 🟠 Customer code deleted; `cust_id`/`customers` references still break imports and SQL |
+| Kiosk migration | 🟠 Customer code deleted; the `CustomerRepository` import and SQL `cust_id`/`customers` references still break startup and order inserts |
 | Schema ↔ model agreement | 🔴 Multiple drift points |
 | Automated tests | 🔴 None |
 | Layer separation | 🟢 Repo → service → endpoint is consistently used |
