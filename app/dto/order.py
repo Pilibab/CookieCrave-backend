@@ -1,9 +1,12 @@
 from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Literal, Optional, Annotated
+from decimal import Decimal
+
 
 from app.dto.enums import OrderStatus, PaymentMethod 
 
+Decimal10_2 = Annotated[Decimal, Field(max_digits=10, decimal_places=2)]
 
 class OrderBase(BaseModel):
     total_amount: float = Field(ge=0)
@@ -13,7 +16,7 @@ class OrderBase(BaseModel):
 class OrderCreate(OrderBase):
     """Frontend sends this — no id, no fulfillment, no completion time."""
     fulfillment_id: int  # CHANGED: Optional[int] = None → required int (always set by service before insert)
-
+    
 class Order(OrderBase):
     """Full DB record."""
     ord_id: int

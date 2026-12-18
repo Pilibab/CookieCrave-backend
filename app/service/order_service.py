@@ -12,10 +12,11 @@ from app.dto.fullfillement import FulfillmentCreate
 from app.dto.order import OrderCreate
 from app.dto.gcash import GCashPaymentCreate
 
-from app.schema.orders import RawOrder, OrderResponse, CartItemTarget, CreateOrderRequest
+from app.schema.orders import (
+    RawOrder, OrderResponse, CartItemTarget, 
+    CreateOrderRequest, OrderLookupRequest
+    )
 from app.schema.bill import BillItemDetail, FinalBillResponse
-
-
 
 class OrderService:
     def __init__(
@@ -121,6 +122,13 @@ class OrderService:
         return self._format_orders_dto(raw_rows)
         # return raw_rows
 
+    def lookup_order(self, payload: OrderLookupRequest ) ->  None:
+        pass
+    
+
+
+
+    # !helperspr
     def _format_orders_dto(self, raw_rows: List[Dict[str, Any]]): 
         """
             format raw supabase response to what the frontend wants 

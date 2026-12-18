@@ -1,6 +1,7 @@
 from datetime import date
 from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field
+from app.dto.types import Decimal10_2
 
 class ProductBase(BaseModel):
     """
@@ -11,7 +12,7 @@ class ProductBase(BaseModel):
     prod_desc: str = Field(min_length=5, max_length=255)
     
     # ge=0 enforces the CHECK constraint (prod_price >= 0)
-    prod_price: float = Field(ge=0.0) 
+    prod_price: Decimal10_2 
     prod_available: bool = True
     
     # ADDED: Aligns with 'prod_sl date not null'
@@ -50,7 +51,7 @@ class ProductUpdate(BaseModel):
     # Notice we set default=None, but keep the core validation constraints!
     prod_name: Optional[str] = Field(default=None, min_length=5, max_length=64)
     prod_desc: Optional[str] = Field(default=None, min_length=5, max_length=255)
-    prod_price: Optional[float] = Field(default=None, ge=0.0) 
+    prod_price: Optional[Decimal10_2] 
     prod_available: Optional[bool] = None
     prod_sl: Optional[date] = None 
     prod_image_url: Optional[str] = Field(default=None, max_length=512)

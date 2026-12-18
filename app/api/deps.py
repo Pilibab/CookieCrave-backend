@@ -5,7 +5,12 @@ from supabase.client import Client
 from app.db.supabase_client import supabase
 
 # repository stuff
-from app.repository import *
+from app.repository import (
+    BOMRepository,  CartRepository, StaffRepository,
+    OrderRepository, ProductRepository, FulfillmentRepository,
+    GCashRepository, DeliveryRepository, PickUpRepository, 
+    InventoryRepository, RiderRepository
+)
 
 from app.service.order_service import OrderService
 from app.service.supply_chain_service import SupplyChainService

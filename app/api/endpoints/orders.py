@@ -16,6 +16,9 @@ router = APIRouter(
     tags=["orders"]
 )
 
+# ! ================================
+# ! POST METHODS
+# ! ================================
 @router.post(
     "", 
     status_code=status.HTTP_201_CREATED,
@@ -36,7 +39,9 @@ def create_order(
 
     return result
 
-
+# ! ================================
+# ! GET METHODS
+# ! ================================
 @router.get(
         "", 
         response_model=List[Order], 
@@ -74,7 +79,37 @@ def get_order_by_id(
     dependencies=[Depends(verify_ownership)]
 )
 
+@router.get(
+    "/{order_id}/bill", 
+    summary="Get final bill for an order", 
+    response_model=FinalBillResponse,
+    dependencies=[Depends(verify_ownership)]
+)
+def get_final_bill(order_id: int, service: OrderService = Depends(get_order_service)) -> FinalBillResponse:
+    try:
+        return service.get_final_bill(order_id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
+    
+
+@router.get(
+    "/admin/details", 
+    response_model=List[Dict[str, Any]],
+    dependencies=[Depends(require_admin)]
+    ) 
+def get_admin_orders_debug(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    order_service: OrderService = Depends(get_order_service),
+):
+    """Debug route to inspect raw PostgREST joined output for admin order views."""
+    return order_service.get_admin_dashboard_orders(page=page, page_size=page_size)
+
+
+# ! ================================
+# ! PUT METHODS
+# ! ================================
 @router.put(
     "/{order_id}", 
     response_model=Order, 
@@ -105,18 +140,9 @@ def update_order(
         
     return updated_records[0]
 
-@router.get(
-    "/{order_id}/bill", 
-    summary="Get final bill for an order", 
-    response_model=FinalBillResponse,
-    dependencies=[Depends(verify_ownership)]
-)
-def get_final_bill(order_id: int, service: OrderService = Depends(get_order_service)) -> FinalBillResponse:
-    try:
-        return service.get_final_bill(order_id)
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-    
+# ! ================================
+# ! DEL METHODS
+# ! ================================
 @router.delete(
         "/{order_id}", 
         summary="Delete an order",
@@ -128,16 +154,3 @@ def delete_order(order_id: int, service: OrderService = Depends(get_order_servic
     service.order_repo.delete(order_id)
     return {"message": f"Order {order_id} deleted."}
 
-
-@router.get(
-    "/admin/details", 
-    response_model=List[Dict[str, Any]],
-    dependencies=[Depends(require_admin)]
-    ) 
-def get_admin_orders_debug(
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
-    order_service: OrderService = Depends(get_order_service),
-):
-    """Debug route to inspect raw PostgREST joined output for admin order views."""
-    return order_service.get_admin_dashboard_orders(page=page, page_size=page_size)

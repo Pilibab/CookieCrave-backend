@@ -8,6 +8,9 @@ order_status_transitions = Literal[
 
 PaymentMethod = Literal["Cash", "GCash"]
 StaffRole = Literal['admin', 'manager', 'baker']
+
+fulfillment_type = Literal['Delivery', 'Pick_Up']
+
 class OrderStatus(str, Enum):
     pending = "Pending"
     preparing = "Preparing"
