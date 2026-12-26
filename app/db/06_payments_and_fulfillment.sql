@@ -1,6 +1,9 @@
+CREATE TYPE fulfillment_type_enum AS ENUM ('Cash', 'GCash');
+
 create table fulfillment (
     fulfillment_id serial primary key,
-    fulfillment_type varchar(50) not null,
+    fulfillment_type fulfillment_type_enum not null,
+
 constraint chk_fulfillment_type 
 check (fulfillment_type in ('Delivery', 'Pick_Up')));
 

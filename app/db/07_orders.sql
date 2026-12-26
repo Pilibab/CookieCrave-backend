@@ -9,8 +9,9 @@ CREATE TYPE order_status_enum AS ENUM (
 );
 
 CREATE TABLE orders (
-    ord_id SERIAL PRIMARY KEY,
-    cust_id UUID NOT NULL,
+    ord_id UUID PRIMARY KEY,
+    -- ? sould this be not null i mean we are creating things and we have to create an instance first before derivingh this 
+    ord_code VARCHAR(6) NOT NULL,              -- customer side look up 
     fulfillment_id INT NOT NULL,
     ord_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     ord_fulfillment_time TIMESTAMP,
@@ -19,11 +20,6 @@ CREATE TABLE orders (
     -- Using the unified ENUM columns cleanly with defaults
     payment_method payment_method_enum NOT NULL DEFAULT 'Cash',
     order_status order_status_enum NOT NULL DEFAULT 'Pending',
-
-    -- Foreign Key Constraints
-    CONSTRAINT fk_customer_id
-        FOREIGN KEY (cust_id) 
-        REFERENCES customers(cust_id),
 
     CONSTRAINT fk_fulfillment_id
         FOREIGN KEY (fulfillment_id) 
