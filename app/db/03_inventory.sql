@@ -1,9 +1,3 @@
--- Drop the type if it already exists (and cascade it to clear dependent columns if re-running)
-drop type if exists unit_type cascade;
-
--- Now create it cleanly without the invalid syntax
-create type unit_type as enum ('pcs', 'ml', 'g', 'kg');
-
 create table inventory (
     inv_id serial primary key,
     inv_ing_name varchar(64) not null,

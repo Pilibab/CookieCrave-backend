@@ -1,5 +1,3 @@
-CREATE TYPE fulfillment_type_enum AS ENUM ('Cash', 'GCash');
-
 create table fulfillment (
     fulfillment_id serial primary key,
     fulfillment_type fulfillment_type_enum not null,

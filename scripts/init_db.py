@@ -14,8 +14,11 @@ def run_sql_initialization():
     # Path to your SQL files
     sql_dir = Path(__file__).parent.parent / "app" / "db"
     
-    # Get all .sql files and sort them (01_..., 02_...)
-    sql_files = sorted([f for f in os.listdir(sql_dir) if f.endswith('.sql')])
+    # Get all .sql files; types.sql must run before the numbered files (01_..., 02_...)
+    sql_files = sorted(
+        (f for f in os.listdir(sql_dir) if f.endswith('.sql')),
+        key=lambda f: (f != 'types.sql', f),
+    )
 
     # Initialize variables with type hints
     conn: Connection | None = None

@@ -1,28 +1,8 @@
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE SCHEMA IF NOT EXISTS util;
-CREATE IF NOT EXISTS TYPE cart_item AS (prod_id int, cart_quan int);
-
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_type t
-        JOIN pg_namespace n ON n.oid = t.typnamespace
-        WHERE n.nspname = 'public'          
-            AND t.typname = 'cart_item' 		
-    ) THEN
-        CREATE TYPE public.cart_item AS (prod_id int, cart_quan int)
-    END IF;
-END
-$$;
-
-
-
-
 
 -- ? shouldnt CREATE PROCEEDURE MORE APT HERE?
 CREATE OR REPLACE FUNCTION public.create_order_transaction(
-    total_amount float, 
     payment_method payment_method_enum,
     ord_f_type fulfillment_type_enum,             
     cart cart_item[],
@@ -52,7 +32,7 @@ BEGIN
 
     -- order
     INSERT INTO orders(t_fulfillment_id, payment_method, t_total_amount)
-    VALUES (fulfillment_id, payment_method, total_amount)
+    VALUES (fulfillment_id, payment_method, t_total_amount)
     RETURNING fulfillment_id INTO t_ord_id
 
     -- Derive ord_code (user order look up)

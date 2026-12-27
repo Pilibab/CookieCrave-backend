@@ -1,13 +1,3 @@
-
-CREATE TYPE payment_method_enum AS ENUM ('Cash', 'GCash');
-CREATE TYPE order_status_enum AS ENUM (
-    'Pending', 
-    'Preparing', 
-    'Out for Delivery', 
-    'Completed', 
-    'Cancelled'
-);
-
 CREATE TABLE orders (
     ord_id UUID PRIMARY KEY,
     -- ? sould this be not null i mean we are creating things and we have to create an instance first before derivingh this 
