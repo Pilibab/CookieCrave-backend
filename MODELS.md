@@ -181,7 +181,7 @@ Adds `ord_id: int`, `ord_time: datetime`, `ord_fulfillment_time: datetime | None
 All fields optional: `total_amount`, `payment_method`, `order_status`. `payment_method` is a separate `Literal["Cash", "GCash"]` here, while reads use the shared `PaymentMethod`. No status-transition validation is enforced on update.
 
 **Kiosk drift:**
-- `cust_id` has been removed from `OrderBase`, `OrderCreate`, and `OrderUpdate`; the SQL column and FK still exist.
+- `cust_id` has been removed from `OrderBase`, `OrderCreate`, and `OrderUpdate`, and `app/db/07_orders.sql` no longer has a `cust_id` column either.
 - `total_amount` is still accepted from the client. The target computes it server-side.
 - The old seven-status behavior is gone from this model; `OrderStatus` matches the DB enum. A dead `order_status_transitions` `Literal` in `app/dto/enums.py` still lists `Confirmed`/`Baking`/`For Pickup`, but nothing imports it.
 
@@ -404,7 +404,7 @@ prod_price_per_item:prod_price
 
 **Naming drift:** the request uses `ord_pay_meth` / `ord_f_type`, while the DB and `Order` model use `payment_method` / `fulfillment_type`. The service manually translates.
 
-**Kiosk drift:** `total_amount` remains client-controlled. The app no longer sends `cust_id`, but the SQL `orders.cust_id` is still `NOT NULL` with a dangling FK, so inserts fail until the column is dropped.
+**Kiosk drift:** `total_amount` remains client-controlled. The old `orders.cust_id` dangling-FK blocker is resolved: `app/db/07_orders.sql` has no `cust_id` column.
 
 ---
 

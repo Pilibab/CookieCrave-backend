@@ -4,7 +4,7 @@ from typing import Optional
 
 class GCashPaymentCreate(BaseModel):
     ord_id: int
-    reference_no: str = Field(max_length=50)
+    reference_no: str = Field(max_length=13)
     amount: float
 
 class GCashPayment(GCashPaymentCreate):
@@ -20,7 +20,7 @@ class GCashPaymentUpdate(BaseModel):
     ord_id: Optional[int] = None
     
     # Keeps the exact column constraint from your database
-    reference_no: Optional[str] = Field(default=None, max_length=50)
+    reference_no: Optional[str] = Field(default=None, max_length=13)
     
     # Added ge=0.0 safety guard so a bad patch request can't set a negative payment
     amount: Optional[float] = Field(default=None, ge=0.0)

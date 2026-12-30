@@ -249,7 +249,7 @@ The customer surface was deleted with the kiosk pivot:
 
 Guest identity is per order. Use `delivery.contact_name`, `delivery.contact_number`, the delivery address, or the pickup schedule instead of a customer profile. There is no customer sign-in, customer JWT, or customer-scoped authorization left.
 
-> **Pending cleanup:** `orders.cust_id` still has a foreign key to the missing `customers` table, and `CustomerRepository` is still imported in `repository/__init__.py` (and pulled into `deps.py` by its star import). See [P0-6](KNOWN_ISSUES.md#p0-6--customer-removal-is-incomplete).
+> **Cleanup note:** The old `orders.cust_id` foreign-key-to-`customers` blocker is resolved — `app/db/07_orders.sql` has no `cust_id` column, and `CustomerRepository` is no longer imported in `app/repository/__init__.py`.
 
 ---
 
@@ -351,7 +351,7 @@ Guest identity is per order. Use `delivery.contact_name`, `delivery.contact_numb
 4. If GCash, insert `gcash_payments(ord_id, reference_no, amount)`.
 
 **Defects**
-- ⚠️ **Insert fails in practice:** `orders.cust_id` is still `NOT NULL` and has a foreign key to the deleted `customers` table. The app no longer supplies a value, so every order insert fails until the column/FK is dropped.
+- ✅ **Resolved:** `orders.cust_id` has been removed from `app/db/07_orders.sql`, so inserts no longer fail on a missing `cust_id` column or its old `customers` foreign key.
 - Caller chooses `total_amount`; never recomputed from products.
 - Not transactional: failures after step 1 leave orphan rows.
 - Only the root `fulfillment` row is created; no `delivery`/`pick_up` details.
@@ -773,7 +773,7 @@ Empty `ingredients` → `400 "Ingredients collection cannot be empty."`. Inserts
 | `GET /api/orders/customer/{customer_id}` | Legacy `verify_ownership` requires a nonexistent `order_id` and a customer JWT; the decorator is stacked on `update_order` |
 | `PUT`/`DELETE`/`GET .../bill` `/api/orders/{id}` | Legacy `verify_ownership` can never pass for guests or admins |
 | `GET /api/orders/admin/details` | Joins deleted `customers!inner`; the formatter no longer reads a `customer` block |
-| `POST /api/orders` | `orders.cust_id` is `NOT NULL` with a dangling FK, so the insert fails; non-transactional |
+| `POST /api/orders` | Non-transactional; the old `orders.cust_id` dangling-FK insert failure no longer applies (`app/db/07_orders.sql` has no `cust_id` column) |
 | `POST /api/products` | Missing `prod_id` generation (`int primary key`, no default/identity) |
 | `DELETE /api/cart/...` | Wrong column names (`order_id`/`product_id`, uppercase) |
 | `POST /api/delivery` | Missing `fulfillment_id` in create model |

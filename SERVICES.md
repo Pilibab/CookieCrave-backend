@@ -59,7 +59,7 @@ sequenceDiagram
     end
     alt payment_method == "GCash"
         S->>S: require reference_no
-        S->>GR: create(GCashPaymentCreate(order_id, ref, amount))
+        S->>GR: create(GCashPaymentCreate(ord_id, ref, amount))
         GR->>DB: insert gcash_payments
     end
     S-->>EP: {status: "Success", order_id, time}
@@ -101,7 +101,7 @@ except Exception as e:
 
 | Failure point | Result |
 |---|---|
-| `orders.cust_id` is `NOT NULL` with a dangling FK to deleted `customers` | order insert fails (the app no longer sends a value) → orphan fulfillment |
+| ~~`orders.cust_id` dangling FK to deleted `customers`~~ | ✅ Resolved — `app/db/07_orders.sql` has no `cust_id` column |
 | `prod_id` FK invalid | cart insert fails → orphan order + fulfillment |
 | GCash without reference | error **after** order/cart inserts → orphan order |
 | GCash insert fails (duplicate `ord_id`, amount overflow) | orphan order + cart |
@@ -172,7 +172,7 @@ Validates raw rows with `TypeAdapter(list[RawOrder])`, then builds `OrderRespons
 | 5 | No fulfillment subtype row | Delivery/pickup data missing |
 | 6 | N+1 in bill | Slow for large carts |
 | 7 | No price snapshot | Historical bills change when prices change |
-| 8 | `orders.cust_id` is `NOT NULL` with a dangling FK | Core create flow fails; the app no longer sends the value |
+| 8 | ~~`orders.cust_id` dangling FK~~ | ✅ Resolved — `app/db/07_orders.sql` has no `cust_id` column |
 | 9 | No idempotency key | Double-submit creates duplicate orders |
 
 ### 1.6 Recommended target

@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from uuid import UUID 
 from datetime import datetime
 from decimal import Decimal
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, Field
 
 
 from app.dto.enums import PaymentMethod, fulfillment_type
@@ -61,7 +61,7 @@ class CreateOrderRequest(BaseModel):
     ord_pay_meth: PaymentMethod           # "GCash" | "Cash"
     ord_f_type: fulfillment_type             # "Delivery" | "Pick_Up"
     prod_ids: List[int]
-    reference_no: Optional[str] = None   # required only if GCash
+    reference_no: Optional[str] = Field(default=None, max_length=13)   # required only if GCash
 
 
 class OrderLookupRequest(BaseModel):
