@@ -1,5 +1,5 @@
 create table cart (
-    ord_id int not null,
+    ord_id UUID not null,
     prod_id int not null,
     cart_quan int default 1,
     constraint fk_order_id

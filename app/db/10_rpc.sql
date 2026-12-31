@@ -1,12 +1,13 @@
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH schema extensions;
 CREATE SCHEMA IF NOT EXISTS util;
 
 -- ? shouldnt CREATE PROCEEDURE MORE APT HERE?
 CREATE OR REPLACE FUNCTION public.create_order_transaction(
-    payment_method payment_method_enum,
-    ord_f_type fulfillment_type_enum,             
-    cart cart_item[],
-    reference_no VARCHAR(50)
+    payment_method          payment_method_enum,
+    ord_f_type              fulfillment_type_enum,             
+    cart                    cart_item[],
+    reference_no            VARCHAR(13) = NULL, 
+    payment_method          payment_method_enum
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -14,47 +15,74 @@ VOLATILE
 SECURITY DEFINER    
 SET search_path = public               
 AS $$
-    t_ord_id uuid;
-    t_fulfillment_id INT;
-    t_total_amount decimal (10, 2); 
-    ord_code VARCHAR(6);
-
-    t_hex TEXT 
-    'status' boolean; 
--- ? should this be BEGIN TRANSACTION?
+    DECLARE
+        t_ord_id            uuid;
+        t_fulfillment_id    INT;
+        t_total_amount      decimal (10, 2); 
+        ord_code            VARCHAR(6);
+        t_hex               TEXT;
+        v_status            boolean; 
+        v_line              cart_item;
 BEGIN
+    -- TODO add a step for online payment
     -- fullfillement 
-    INSERT INTO fulfillment(ord_f_type)
-    VALUES (fulfillment_type)
-
+    INSERT INTO public.fulfillment(fulfillment_type)
+    VALUES (ord_f_type)
+    RETURNING fulfillment_id INTO t_fulfillment_id;
+    
     -- retrieve total amount 
-    SELECT public.compute_cart_amount INTO t_total_amount
+    SELECT public.compute_cart_amount(cart) INTO t_total_amount;
 
     -- order
-    INSERT INTO orders(t_fulfillment_id, payment_method, t_total_amount)
-    VALUES (fulfillment_id, payment_method, t_total_amount)
-    RETURNING fulfillment_id INTO t_ord_id
+    -- generate UUID first 
+    t_ord_id := gen_random_uuid();
 
     -- Derive ord_code (user order look up)
-    SELECT util.to_hex_utf8(CAST(t_ord_id AS TEXT))
-    SELECT util.slice_text(t_hex) into ord_code
+    SELECT util.to_hex_utf8(CAST(t_ord_id AS TEXT)) INTO t_hex;
+    SELECT util.slice_text(t_hex) into ord_code;
 
-    -- Insert derived code 
-    INSERT INTO ORDERS
-    
+    INSERT INTO public.orders(
+        ord_id, ord_code, fulfillment_id, 
+        payment_method, total_amount
+    )
+    VALUES (
+        t_ord_id, ord_code, t_fulfillment_id, 
+        payment_method, t_total_amount
+    );
+
+    -- insert instance to gcash table 
+    IF payment_method = 'GCash' THEN 
+        IF reference_no = NULL 
+            INSERT INTO public.gcash_payments(ord_id, amount)
+            VALUES (t_ord_id, t_total_amount)
+        ELSE 
+            INSERT INTO public.gcash_payments(ord_id, reference_no, amount, paid_at)
+            VALUES (t_ord_id, reference_no, t_total_amount, NOW())
+        END IF;
+    END IF;
+
     -- POPULATE CART
-    FOR IN ARRAY SELECT prod_id AS prod_id, cart_quan AS prod_quan FROM unnest(cart)
+    FOR v_line IN SELECT prod_id, cart_quan FROM unnest(cart)
     LOOP
-        INSERT INTO cart(t_ord_id, prod_id, prod_quanprod_quan)
-        VALUES (ord_id, prod_id, cart_quan)
+        INSERT INTO public.cart(ord_id, prod_id, cart_quan)
+        VALUES (t_ord_id, (v_line).prod_id, (v_line).cart_quan) ;
     END LOOP; 
 
     -- payment method 
-    RETURN ( 
-        'ord_id': t_ord_idt_ord_id,
-        'ord_code': ,
-        'status':  
-    )
+    RETURN jsonb_build_object(
+        'status', 'Success',
+        'order_id', t_ord_id,
+        'ord_code', ord_code
+    );
+EXCEPTION
+    WHEN unique_violation THEN
+        RETURN jsonb_build_object('status', 'Fail', 'reason', 'duplicate');
+    WHEN foreign_key_violation OR not_null_violation THEN
+        RETURN jsonb_build_object('status', 'Fail', 'reason', 'invalid_reference_or_null');
+    WHEN check_violation THEN
+        RETURN jsonb_build_object('status', 'Fail', 'reason', 'check_failed');
+    WHEN OTHERS THEN
+        RETURN jsonb_build_object('status', 'Fail', 'reason', SQLERRM, 'code', SQLSTATE);
 END;
 $$;
 
@@ -64,9 +92,9 @@ $$;
 -- slices a text (uuid) 
 -- for now it gets the first n char
 CREATE OR REPLACE FUNCTION util.slice_text(
-    p_text text 
-    p_max_len int DEFAULT 6
-    p_start int DEFAULT 0 
+    p_text text, 
+    p_max_len int DEFAULT 6,
+    p_start int DEFAULT 0
 )
 RETURNS text 
 LANGUAGE sql
@@ -74,14 +102,11 @@ IMMUTABLE
 STRICT
 SET search_path = pg_catalog, pg_temp
 AS $$ 
-    BEGIN
-        IF p_max_len IS NULL OR p_max_len < 0 THEN
-            RETURN NULL;
-        END IF;
-
-        RETURN SUBSTRING(p_text FROM GREATEST(p_start, 1) FOR p_max_len);
-    END;
-$$
+    SELECT CASE 
+        WHEN p_max_len IS NULL OR p_max_len < 0 THEN NULL;
+        ELSE  SUBSTRING(p_text FROM GREATEST(p_start, 1) FOR p_max_len);
+    END ;
+$$;
 
 -- Convert text (UTF-8) to lowercase hex string
 CREATE OR REPLACE FUNCTION util.to_hex_utf8(
@@ -151,8 +176,8 @@ BEGIN
         RETURN 0;
     END IF;
 
-    FOR cart_line IN 
-        ARRAY SELECT prod_id AS prod_id, cart_quan AS prod_quan 
+    FOR v_line IN 
+        SELECT prod_id, cart_quan 
         FROM unnest(p_cart)
 
     LOOP
@@ -160,11 +185,13 @@ BEGIN
         INTO v_prod_price
         FROM public.products
         WHERE prod_id = v_line.prod_id;
-
-        v_total_amount := v_total_amount + (
-            COALESCE(v_line.prod_quan, 0) *
-            COALESCE(v_prod_price, 0)
-            );
+        
+        IF FOUND THEN
+            v_total_amount := v_total_amount + (
+                COALESCE(v_line.cart_quan, 0) *
+                COALESCE(v_prod_price, 0)
+                );
+        END IF;
     END LOOP;
 
     RETURN v_total_amount;

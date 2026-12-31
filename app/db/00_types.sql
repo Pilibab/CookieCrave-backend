@@ -22,7 +22,7 @@ BEGIN
         WHERE n.nspname = 'public'
             AND t.typname = 'fulfillment_type_enum'
     ) THEN
-        CREATE TYPE public.fulfillment_type_enum AS ENUM ('Cash', 'GCash');
+        CREATE TYPE public.fulfillment_type_enum AS ENUM ('Delivery', 'Pick_Up');
     END IF;
 
     IF NOT EXISTS (
