@@ -7,3 +7,7 @@ __pycache__/
 
 # Local agent reports / diagnostics
 .opencode/reports/
+
+# mac OS
+.DS_Store 
+
